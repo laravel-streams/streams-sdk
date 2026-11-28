@@ -113,7 +113,7 @@ final class SurfaceEmitter
         $pages = [];
         foreach (glob(app_path('Domains/*/Panel/Pages/*.php')) ?: [] as $file) {
             $class = 'App\\Domains\\'.basename(dirname($file, 3)).'\\Panel\\Pages\\'.basename($file, '.php');
-            if ($class === \\App\\Domains\\Admin\\Panel\\Pages\\Login::class) {
+            if ($class === \App\Domains\Admin\Panel\Pages\Login::class) {
                 continue;
             }
             if (class_exists($class)) {

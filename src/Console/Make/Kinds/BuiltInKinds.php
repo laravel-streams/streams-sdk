@@ -23,6 +23,7 @@ class BuiltInKinds
             self::page(),
             self::table(),
             self::action(),
+            self::panel(),
             self::manage(),
         ];
     }
@@ -94,7 +95,29 @@ class BuiltInKinds
     }
 
     /**
-     * The chained manage page: page + table + modal add action.
+     * The panel resource that owns a stream's pages.
+     *
+     * ADR 0019 rule 5 routes a page only through its resource's getPages(),
+     * so the resource is an artifact of its own, addressed at people.panel.
+     */
+    public static function panel(): Kind
+    {
+        return Kind::define(
+            'panel',
+            'A panel resource that routes and navigates a stream\'s pages, addressed at people.panel.',
+            [
+                self::handle('Panel handle'),
+                InputField::string('title')->prompt('Panel label')->flag('title')
+                    ->description('Navigation label. Defaults to the stream name.'),
+                InputField::make('pages', 'array|object')->prompt('Pages')->flag('pages')
+                    ->description('Page handles this resource routes, in tab order.'),
+            ],
+        );
+    }
+
+    /**
+     * The chained manage slice: page + table + modal add action + the panel
+     * resource that routes the page.
      */
     public static function manage(): Kind
     {
@@ -124,6 +147,12 @@ class BuiltInKinds
                     'label' => '$add_label',
                     'type' => 'modal',
                     'form' => '$form',
+                ]),
+                // The page is reachable only through this resource, so the
+                // slice that creates it also creates its resource.
+                new ChainLink('panel', 'panel', [
+                    'handle' => 'panel',
+                    'pages' => ['manage'],
                 ]),
             ],
         );

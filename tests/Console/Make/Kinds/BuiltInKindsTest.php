@@ -31,9 +31,10 @@ class BuiltInKindsTest extends SdkTestCase
         $this->assertSame('table', $registry->forType('table')->name);
         $this->assertSame('action', $registry->forType('action')->name);
         $this->assertSame('manage', $registry->get('manage')->name);
+        $this->assertSame('panel', $registry->forType('panel')->name);
 
         $this->assertContains('modal', $registry->get('action')->input('type')->enum);
-        $this->assertCount(3, $registry->get('manage')->expand([
+        $this->assertCount(4, $registry->get('manage')->expand([
             'title' => 'Manage people',
             'add_label' => 'Add person',
             'form' => 'people.actions.add.form',
@@ -73,7 +74,7 @@ class BuiltInKindsTest extends SdkTestCase
         $this->assertContains('people.table.actions.edit', $checked);
     }
 
-    public function test_manage_chains_a_page_a_table_and_a_modal_add_action(): void
+    public function test_manage_chains_a_page_a_table_a_modal_add_action_and_its_panel_resource(): void
     {
         $steps = BuiltInKinds::manage()->expand([
             'title' => 'Manage people',
@@ -100,5 +101,13 @@ class BuiltInKindsTest extends SdkTestCase
             ['$ref' => 'streams/people.actions.add.form.json'],
             $steps[2]['input']['form'],
         );
+
+        // ADR 0019 rule 5: a page is routed only through its resource's
+        // getPages(), so the manage slice is incomplete without the panel
+        // node the resource is generated from.
+        $this->assertSame('panel', $steps[3]['kind']);
+        $this->assertSame('panel', $steps[3]['path']);
+        $this->assertSame('panel', $steps[3]['input']['handle']);
+        $this->assertSame(['manage'], $steps[3]['input']['pages']);
     }
 }

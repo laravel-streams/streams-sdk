@@ -80,10 +80,22 @@ PHP;
                 $actions = "                            {$action}::resolve(),\n";
             }
             $title = var_export($node['title'] ?? $stream, true);
+
+            // ADR 0019 rule 5: the page is routed by its resource, so it has
+            // to declare that resource for the panel to resolve it.
+            $resource = '';
+
+            if ($tree->has($stream.'.panel')) {
+                $panelPath = $stream.'.panel';
+                $imports[] = $this->qualified($tree, $panelPath, 'panel');
+                $resource = '    protected static string $resource = '
+                    .$this->classForPath($tree, $panelPath, 'panel')."::class;\n\n";
+            }
+
             $body = <<<PHP
 {$trait}    use InteractsWithTables;
 
-    public function boot(): void
+{$resource}    public function boot(): void
     {
 {$register}        {$table}::register(\$this);
     }
@@ -120,6 +132,57 @@ PHP;
             ->mergeHtmlAttributes([
                 'wire:click' => 'mountAction(\''.\$name.'\')',
             ]);
+    }
+PHP;
+        } elseif ($type === 'panel') {
+            // ADR 0019 rule 5: a page is routed only through its resource's
+            // getPages(). The resource is what makes a generated page
+            // reachable — in the router, in the panel nav, by URL.
+            $imports = ['Streams\\Ui\\Resources\\Resource'];
+            $extends = 'Resource';
+
+            $slug = var_export($stream, true);
+            $label = var_export($node['title'] ?? Str::headline($stream), true);
+
+            $properties = [
+                "    protected static ?string \$stream = {$slug};",
+                "    protected static ?string \$slug = {$slug};",
+                "    protected static ?string \$navigationLabel = {$label};",
+            ];
+
+            $properties = implode("\n\n", $properties);
+            $pages = [];
+
+            foreach ((array) ($node['pages'] ?? []) as $key => $pageHandle) {
+                $pageHandle = is_string($key) ? $key : (string) $pageHandle;
+                $pagePath = $stream.'.pages.'.$pageHandle;
+
+                if (! $tree->has($pagePath)) {
+                    continue;
+                }
+
+                // The first page is the resource index; the rest keep their
+                // handle as both route name and path.
+                $routeName = $pages === [] ? 'index' : Str::kebab($pageHandle);
+                $routePath = $pages === [] ? '/' : '/'.Str::kebab($pageHandle);
+
+                $imports[] = $this->qualified($tree, $pagePath, 'page');
+
+                $pages[] = '            '.var_export($routeName, true).' => '
+                    .$this->classForPath($tree, $pagePath)
+                    .'::route('.var_export($routePath, true).'),';
+            }
+
+            $pages = implode("\n", $pages);
+
+            $body = <<<PHP
+{$properties}
+
+    public static function getPages(): array
+    {
+        return [
+{$pages}
+        ];
     }
 PHP;
         } elseif ($type === 'form') {
@@ -164,7 +227,7 @@ PHP;
 
     public function qualified(AppTree $tree, string $path, string $type): string
     {
-        $class = $this->classForPath($tree, $path);
+        $class = $this->classForPath($tree, $path, $type);
         $relative = $this->lockedFile($path) ?? $this->paths->resolve($type, Str::studly(explode('.', $path)[0]), $class);
 
         if ($relative === null) {
@@ -174,11 +237,26 @@ PHP;
         return $this->paths->namespaceFor($relative).'\\'.$class;
     }
 
-    protected function classForPath(AppTree $tree, string $path): string
+    /**
+     * Class name for a node path. Panel classes carry the reference suffix
+     * (TodosPanelResource); every other node is the StudlyCase of its dot path.
+     */
+    public static function className(AppTree $tree, string $path, string $type): string
+    {
+        $class = $tree->classForPath($path);
+
+        return $type === 'panel' ? $class.'Resource' : $class;
+    }
+
+    protected function classForPath(AppTree $tree, string $path, ?string $type = null): string
     {
         $file = $this->lockedFile($path);
 
-        return $file === null ? $tree->classForPath($path) : pathinfo($file, PATHINFO_FILENAME);
+        // A locked (app-owned) file keeps its own name; a generated class
+        // takes the reference name for its type.
+        return $file === null
+            ? static::className($tree, $path, $type ?? '')
+            : pathinfo($file, PATHINFO_FILENAME);
     }
 
     protected function lockedFile(string $path): ?string

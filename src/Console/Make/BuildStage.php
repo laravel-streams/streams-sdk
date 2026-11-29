@@ -384,13 +384,7 @@ class BuildStage
      */
     protected function className(AppTree $tree, string $path, string $type): string
     {
-        $class = $tree->classForPath($path);
-
-        if ($type === 'panel') {
-            return $class.'Resource';
-        }
-
-        return $class;
+        return ComponentRenderer::className($tree, $path, $type);
     }
 
     /**

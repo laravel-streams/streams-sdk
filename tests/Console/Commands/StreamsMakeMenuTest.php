@@ -29,6 +29,7 @@ class StreamsMakeMenuTest extends SdkTestCase
         'people.actions.add.actions.more.actions.export (action)',
         'people.actions.add.actions.more.actions.import (action)',
         'people.pages.manage (page)',
+        'people.panel (panel)',
         'people.table (table)',
         'people.table.actions.delete (action)',
         'people.table.actions.edit (action)',

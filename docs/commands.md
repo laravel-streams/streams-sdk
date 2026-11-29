@@ -238,7 +238,7 @@ The build report includes `still in code, no longer in the config`, a list of ob
 
 Kinds are definitions in `Streams\Sdk\Console\Make\Kinds\KindRegistry`. They are not commands. `php artisan list` shows `streams:make` and does not gain a `make:*` command when a kind is registered.
 
-The SDK registers five kinds:
+The SDK registers six kinds:
 
 | Kind | Dot path | What it is |
 |------|----------|------------|
@@ -246,7 +246,8 @@ The SDK registers five kinds:
 | `page` | `people.pages.manage` | Control panel page |
 | `table` | `people.table` | Table |
 | `action` | `people.actions.add` | Action. `type` is `button`, `link`, `modal`, or `dropdown`. `modal` requires `form` |
-| `manage` | `people.pages.manage` + `people.table` + `people.actions.add` | Chained manage page: the page, the table it shows, and a modal add action |
+| `panel` | `people.panel` | Panel resource. It routes the pages listed in `pages` through `getPages()` (ADR 0019 rule 5) and is what puts them in the panel nav |
+| `manage` | `people.pages.manage` + `people.table` + `people.actions.add` + `people.panel` | Chained manage slice: the page, the table it shows, a modal add action, and the panel resource that routes the page |
 
 Each kind has an input schema. The same definition supplies the JSON key, the prompt, and the flag. `Kind::validate()` returns a list of errors, and each error names its `field`.
 

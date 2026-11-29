@@ -1,8 +1,8 @@
 {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "$id": "https://streams.dev/schema/node/panel.schema.json",
-    "title": "Panel node",
-    "description": "A control panel node that groups a stream's pages. Addressed at people.panel.",
+    "title": "Panel resource node",
+    "description": "A panel resource that routes and navigates a stream's pages. Addressed at people.panel.",
     "type": "object",
     "allOf": [
         {
@@ -30,7 +30,7 @@
                     "type": "object"
                 }
             ],
-            "description": "Page handles in this panel, by handle (no generated ids)."
+            "description": "Page handles this resource routes, in tab order. The first is the resource index (ADR 0019 rule 5)."
         },
         "config": {
             "type": "object"

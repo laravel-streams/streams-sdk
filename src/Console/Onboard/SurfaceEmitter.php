@@ -3,6 +3,9 @@
 namespace Streams\Sdk\Console\Onboard;
 
 use Illuminate\Support\Str;
+use Streams\Sdk\Console\Make\ComponentRenderer;
+use Streams\Sdk\Console\Make\Paths;
+use Streams\Sdk\Support\AppTree;
 
 /**
  * Emits the API provider, public Blade/Alpine page, panel registration,
@@ -22,7 +25,7 @@ final class SurfaceEmitter
 
         if ($api) {
             $allow = $streams === [] ? 'todos,categories,tags' : implode(',', $streams);
-            $this->write($base.'/app/Providers/StreamsServiceProvider.php', $this->provider($panel, $auth), $force, $files, $skipped);
+            $this->write($base.'/app/Providers/StreamsServiceProvider.php', $this->provider($base, $panel, $auth), $force, $files, $skipped);
             $this->ensureProviderListed($base, $force, $files, $skipped);
             $this->ensureEnv($base, $allow, $auth, $files, $skipped);
         }
@@ -107,26 +110,22 @@ final class SurfaceEmitter
         return "'web'";
     }
 
-    protected function provider(bool $panel, string $auth): string
+    protected function provider(string $base, bool $panel, string $auth): string
     {
-        $pages = <<<'PHP'
-        $pages = [];
-        foreach (glob(app_path('Domains/*/Panel/Pages/*.php')) ?: [] as $file) {
-            $class = 'App\\Domains\\'.basename(dirname($file, 3)).'\\Panel\\Pages\\'.basename($file, '.php');
-            if ($class === \App\Domains\Admin\Panel\Pages\Login::class) {
-                continue;
-            }
-            if (class_exists($class)) {
-                $pages[] = $class;
-            }
-        }
-PHP;
+        // ADR 0019 rule 5: a page is routed only through its resource's
+        // getPages(), so the panel registers resources. Sweeping the Pages
+        // directory with glob() registered classes the router never routes,
+        // which is why onboarded panel pages 404 (and P6 forbids glob).
+        $resources = $this->panelResources($base);
+        $resources = $resources === [] ? '[]' : "[\n".implode('', array_map(
+            fn (string $class): string => "                    {$class}::class,\n",
+            $resources,
+        ))."                ]";
 
         $panelCode = $panel ? <<<PHP
         if (class_exists(\\Streams\\Ui\\Support\\Facades\\UI::class)) {
-{$pages}
             \\Streams\\Ui\\Support\\Facades\\UI::panel(
-                \\Streams\\Ui\\Builders\\Panels\\Panel::make('admin')->default()->path('admin')->middleware([{$this->panelMiddleware($auth)}])->pages(\$pages)
+                \\Streams\\Ui\\Builders\\Panels\\Panel::make('admin')->default()->path('admin')->middleware([{$this->panelMiddleware($auth)}])->resources({$resources})
             );
         }
 PHP
@@ -154,6 +153,35 @@ class StreamsServiceProvider extends ServiceProvider
 }
 
 PHP;
+    }
+
+    /**
+     * Panel resource classes declared in the app tree, leading-backslash
+     * qualified and sorted, for Panel::resources().
+     *
+     * @return list<string>
+     */
+    protected function panelResources(string $base): array
+    {
+        $root = $base.'/streams.json';
+
+        if (! is_file($root)) {
+            return [];
+        }
+
+        $tree = AppTree::load($root);
+        $renderer = new ComponentRenderer(Paths::fromConfig());
+        $resources = [];
+
+        foreach ($tree->types() as $path => $type) {
+            if ($type === 'panel' && $path !== '') {
+                $resources[] = '\\'.$renderer->qualified($tree, $path, 'panel');
+            }
+        }
+
+        sort($resources);
+
+        return array_values(array_unique($resources));
     }
 
     /**

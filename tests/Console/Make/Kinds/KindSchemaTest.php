@@ -141,6 +141,7 @@ class KindSchemaTest extends SdkTestCase
             ['kind' => 'page', 'path' => 'people.pages.manage'],
             ['kind' => 'table', 'path' => 'people.table'],
             ['kind' => 'action', 'path' => 'people.actions.add'],
+            ['kind' => 'panel', 'path' => 'people.panel'],
         ], array_map(fn (array $step): array => [
             'kind' => $step['kind'],
             'path' => $step['path'],

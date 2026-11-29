@@ -41,7 +41,7 @@ class KindRegistryTest extends SdkTestCase
         $registry = KindRegistry::withBuiltIns();
 
         $this->assertSame(
-            ['stream', 'page', 'table', 'action', 'manage'],
+            ['stream', 'page', 'table', 'action', 'panel', 'manage'],
             $registry->names(),
         );
 

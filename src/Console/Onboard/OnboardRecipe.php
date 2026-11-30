@@ -84,6 +84,28 @@ final class OnboardRecipe
     }
 
     /**
+     * Steps the recipe implies that no generator can perform.
+     *
+     * The front-end build is called out because its absence does not read as a
+     * front-end problem: without public/build/manifest.json the panel layout's
+     * @vite() throws ViteManifestNotFound, every panel page is an HTTP 500, and
+     * on 2026-11-29 triage filed exactly that as a backend bug.
+     *
+     * @return list<array{command: string, why: string}>
+     */
+    public function manualSteps(): array
+    {
+        if (! $this->frontend) {
+            return [];
+        }
+
+        return [[
+            'command' => 'npm install && npm run build',
+            'why' => 'the panel layout renders @vite([...]), so until public/build/manifest.json exists every panel page returns 500 (ViteManifestNotFound)',
+        ]];
+    }
+
+    /**
      * Planned generator steps — options only; nothing is emitted yet.
      *
      * @return list<array{id: string, status: string, note: string}>
@@ -129,7 +151,7 @@ final class OnboardRecipe
             $steps[] = [
                 'id' => 'alpine-entry',
                 'status' => 'pending-generator',
-                'note' => 'Alpine JS entry + registration (no other client framework)',
+                'note' => 'Alpine JS entry + registration (no other client framework); needs npm install && npm run build',
             ];
         }
 

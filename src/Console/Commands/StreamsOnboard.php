@@ -208,6 +208,13 @@ class StreamsOnboard extends Command
         $this->components->success('Apply finished.');
         $this->line('Run <comment>php artisan streams:validate</comment> to re-check stream sources.');
 
+        // A panel page needs its Vite bundle: without a manifest every page is a
+        // 500, so this is a required step, not a suggestion, and it is printed
+        // for the command to render rather than buried in the results table.
+        foreach ($recipe->manualSteps() as $step) {
+            $this->line('Required: <comment>'.$step['command'].'</comment> — '.$step['why']);
+        }
+
         return self::SUCCESS;
     }
 

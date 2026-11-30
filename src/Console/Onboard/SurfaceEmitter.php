@@ -14,6 +14,22 @@ use Streams\Sdk\Support\AppTree;
 final class SurfaceEmitter
 {
     /**
+     * npm dependencies the emitted front-end entry imports, and the specs every
+     * earlier SDK emitted for them. A spec in the second list is this class's
+     * own mistake on disk, so re-onboarding repairs it; anything else in
+     * package.json is the app's choice.
+     */
+    private const DEPENDENCIES = [
+        '@laravel-streams/api-client' => '^3.0.0',
+        'alpinejs' => '^3.14.0',
+    ];
+
+    /** @var array<string, list<string>> */
+    private const REPAIRABLE_DEPENDENCY_SPECS = [
+        '@laravel-streams/api-client' => ['file:../_packages/api-client'],
+    ];
+
+    /**
      * @param  list<string>  $streams
      * @return array{files: list<string>, skipped: list<string>}
      */
@@ -291,16 +307,33 @@ PHP;
 HTML;
     }
 
+    /**
+     * The public Alpine entry.
+     *
+     * The import list is a contract with the PUBLISHED package, not with the
+     * api-client checkout: a fresh app installs @laravel-streams/api-client
+     * from npm, where the latest release (3.0.0) exports no `CsrfMiddleware`.
+     * Importing a name the installed bundle does not export fails the Vite
+     * build, so no public/build/manifest.json is ever written, the panel
+     * layout's @vite() throws ViteManifestNotFound, and every panel page
+     * returns HTTP 500. Pinned by
+     * SurfaceEmitterTest::test_the_emitted_entry_imports_only_published_exports.
+     */
     protected function alpine(): string
     {
         return <<<'JS'
 // Public todos Alpine entry is app-owned after first onboard emit. Customize resources/js/todos.js.
 import Alpine from 'alpinejs';
-import { Client, CsrfMiddleware } from '@laravel-streams/api-client';
+import { Client } from '@laravel-streams/api-client';
+
+// Laravel hands the CSRF token to the page through the meta tag in
+// resources/views/todos.blade.php, so the entry needs nothing beyond Client.
+// Once your app runs api-client 3.1 or newer, prefer its CsrfMiddleware.
+const csrfToken = document.querySelector('meta[name="csrf-token"]')?.content ?? null;
 
 const client = new Client({
     baseURL: '/api/',
-    middlewares: [new CsrfMiddleware()],
+    request: csrfToken ? { headers: { 'X-CSRF-TOKEN': csrfToken } } : {},
 });
 
 Alpine.data('todosPage', () => ({
@@ -319,14 +352,28 @@ JS;
     }
 
     /**
-     * @param  list<string>  $files
-     * @param  list<string>  $skipped
-     */
-    /**
+     * Register the emitted entry with Vite and declare the front-end packages
+     * it imports.
+     *
+     * The two writes are independent on purpose. The dependency block used to
+     * sit behind the "vite.config.js already lists the entry" early return, so
+     * any app that had been onboarded once never got its package.json
+     * populated and `npm run build` failed to resolve the client at all.
+     *
      * @param  list<string>  $files
      * @param  list<string>  $skipped
      */
     protected function ensureVite(string $base, array &$files, array &$skipped): void
+    {
+        $this->ensureViteInput($base, $files, $skipped);
+        $this->ensureFrontendDependencies($base, $files, $skipped);
+    }
+
+    /**
+     * @param  list<string>  $files
+     * @param  list<string>  $skipped
+     */
+    protected function ensureViteInput(string $base, array &$files, array &$skipped): void
     {
         $path = $base.'/vite.config.js';
         if (! is_file($path)) {
@@ -347,17 +394,63 @@ JS;
         );
         file_put_contents($path, $contents);
         $files[] = $path;
+    }
 
+    /**
+     * npm specs only: a `file:` path is resolved against the *app*, so
+     * `file:../_packages/api-client` — a path inside the Streams monorepo
+     * checkout — silently installs nothing in a normal app (npm exits 0, links
+     * a directory that does not exist) and the build cannot resolve the
+     * client. 3.0.0 is the newest published release; the caret also picks up
+     * 3.1.0 once it is published, and the emitted entry imports names both
+     * versions export.
+     *
+     * Only the specs this SDK itself emitted are replaced. Any other pin is
+     * the app's own decision (a local `link:` while working on the client, a
+     * held-back version) and survives untouched, so re-onboarding does not
+     * police package.json.
+     *
+     * @param  list<string>  $files
+     * @param  list<string>  $skipped
+     */
+    protected function ensureFrontendDependencies(string $base, array &$files, array &$skipped): void
+    {
         $package = $base.'/package.json';
-        if (is_file($package)) {
-            $json = json_decode((string) file_get_contents($package), true);
-            if (is_array($json)) {
-                $json['dependencies']['@laravel-streams/api-client'] = 'file:../_packages/api-client';
-                $json['dependencies']['alpinejs'] = '^3.14.0';
-                file_put_contents($package, json_encode($json, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES)."\n");
-                $files[] = $package;
+        if (! is_file($package)) {
+            return;
+        }
+
+        $json = json_decode((string) file_get_contents($package), true);
+        if (! is_array($json)) {
+            return;
+        }
+
+        $changed = false;
+        foreach (self::DEPENDENCIES as $name => $constraint) {
+            $current = $json['dependencies'][$name] ?? null;
+
+            // Absent (a fresh app) or a spec this class emitted before.
+            $writable = $current === null
+                || in_array($current, array_merge([$constraint], self::REPAIRABLE_DEPENDENCY_SPECS[$name] ?? []), true);
+
+            if (! $writable) {
+                continue;
+            }
+
+            if ($current !== $constraint) {
+                $json['dependencies'][$name] = $constraint;
+                $changed = true;
             }
         }
+
+        if (! $changed) {
+            $skipped[] = $package;
+
+            return;
+        }
+
+        file_put_contents($package, json_encode($json, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES)."\n");
+        $files[] = $package;
     }
 
     protected function pointHomeRoute(string $base, array &$files, array &$skipped): void

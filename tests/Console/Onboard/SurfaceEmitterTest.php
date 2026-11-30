@@ -11,6 +11,37 @@ use Streams\Sdk\Tests\SdkTestCase;
 
 class SurfaceEmitterTest extends SdkTestCase
 {
+    /**
+     * Export names of the PUBLISHED @laravel-streams/api-client, read from the
+     * `export { … }` statement of dist/module.js of the installed 3.0.0 tarball
+     * on 2026-11-29 (`npm view @laravel-streams/api-client version` => 3.0.0).
+     *
+     * The published release — not the api-client checkout next to this repo — is
+     * what a fresh app installs, so it is what the emitted entry compiles
+     * against. Importing `CsrfMiddleware` (source on master, unreleased 3.1.0)
+     * made Vite abort with `"CsrfMiddleware" is not exported by
+     * node_modules/@laravel-streams/api-client/dist/module.js`; the build wrote
+     * no public/build/manifest.json, and the panel layout's @vite() then threw
+     * ViteManifestNotFound on every panel page.
+     */
+    private const PUBLISHED_API_CLIENT_EXPORTS = [
+        'AuthorizationMiddleware',
+        'Client',
+        'Criteria',
+        'CriteriaMiddleware',
+        'Entries',
+        'ETagMiddleware',
+        'FetchError',
+        'FetchHeaders',
+        'FetchRequest',
+        'Middleware',
+        'QueryMiddleware',
+        'RequestDataMiddleware',
+        'Resource',
+        'ResponseDataMiddleware',
+        'Streams',
+    ];
+
     protected string $root;
 
     protected function setUp(): void
@@ -93,6 +124,184 @@ class SurfaceEmitterTest extends SdkTestCase
 
         $this->assertStringNotContainsString('glob(', $php);
         $this->assertStringContainsString('->resources([])', $php);
+    }
+
+    /**
+     * The symptom this guards is a 500 on every panel page, which reads as a
+     * backend bug: an import of a name the installed bundle does not export
+     * fails the frontend build, and the panel layout @vite()s that build.
+     */
+    public function test_the_emitted_entry_imports_only_published_exports(): void
+    {
+        (new SurfaceEmitter)->emit($this->root, true, false, false, 'none', ['todos']);
+
+        $entry = $this->root.'/resources/js/todos.js';
+
+        // file_get_contents() on a missing file warns and returns '', which
+        // would leave the import checks below vacuously true.
+        $this->assertFileExists($entry);
+
+        $js = (string) file_get_contents($entry);
+        $imported = $this->importedNames($js, '@laravel-streams/api-client');
+
+        $this->assertContains('Client', $imported, 'the emitted entry should talk to the API through api-client');
+
+        $undeclared = array_values(array_diff($imported, self::PUBLISHED_API_CLIENT_EXPORTS));
+        $this->assertSame(
+            [],
+            $undeclared,
+            'resources/js/todos.js imports '.implode(', ', $undeclared)
+                .', which the published @laravel-streams/api-client does not export — '
+                .'npm install && npm run build aborts and every panel page 500s on a missing Vite manifest.',
+        );
+    }
+
+    public function test_the_emitted_package_json_pulls_the_client_from_the_npm_registry(): void
+    {
+        $this->scaffoldNpmApp();
+
+        $result = (new SurfaceEmitter)->emit($this->root, true, false, false, 'none', ['todos']);
+
+        $package = json_decode((string) file_get_contents($this->root.'/package.json'), true);
+        $this->assertIsArray($package);
+
+        // `file:../_packages/api-client` is a path inside the Streams monorepo
+        // checkout. In an app it installs nothing (npm exits 0 and links a
+        // directory that is not there), so the spec has to be a registry range
+        // over the published line — the caret also picks up 3.1.0 once released.
+        $this->assertSame('^3.0.0', $package['dependencies']['@laravel-streams/api-client'] ?? null);
+        $this->assertStringNotContainsString('file:', (string) ($package['dependencies']['@laravel-streams/api-client'] ?? null));
+        $this->assertSame('^3.14.0', $package['dependencies']['alpinejs'] ?? null);
+        $this->assertStringContainsString(
+            "'resources/js/todos.js'",
+            (string) file_get_contents($this->root.'/vite.config.js'),
+        );
+        $this->assertContains($this->root.'/vite.config.js', $result['files']);
+    }
+
+    /**
+     * Re-onboarding an app that already lists the entry used to short-circuit
+     * before package.json was written, leaving `npm run build` with no
+     * api-client to resolve.
+     */
+    public function test_dependencies_are_declared_even_when_vite_already_lists_the_entry(): void
+    {
+        $this->scaffoldNpmApp();
+        (new SurfaceEmitter)->emit($this->root, true, false, false, 'none', ['todos']);
+
+        // The app owns package.json; simulate one that lost (or never had) the
+        // front-end dependencies while vite.config.js kept the entry.
+        file_put_contents($this->root.'/package.json', json_encode([
+            'private' => true,
+            'type' => 'module',
+            'devDependencies' => ['vite' => '^6.0.0'],
+        ]));
+
+        (new SurfaceEmitter)->emit($this->root, true, false, false, 'none', ['todos']);
+
+        $package = json_decode((string) file_get_contents($this->root.'/package.json'), true);
+        $this->assertSame('^3.0.0', $package['dependencies']['@laravel-streams/api-client'] ?? null);
+        $this->assertSame('^3.14.0', $package['dependencies']['alpinejs'] ?? null);
+    }
+
+    /**
+     * package.json is app-owned: re-onboarding repairs the spec this SDK
+     * emitted (the broken `file:../_packages/api-client`) and leaves a pin the
+     * app chose alone — a monorepo dev linking the client locally would
+     * otherwise lose the link on every onboard run.
+     */
+    public function test_the_app_own_client_pin_survives_a_re_onboard(): void
+    {
+        $this->scaffoldNpmApp();
+        file_put_contents($this->root.'/package.json', json_encode([
+            'private' => true,
+            'type' => 'module',
+            'dependencies' => ['@laravel-streams/api-client' => 'file:../api-client'],
+        ]));
+
+        (new SurfaceEmitter)->emit($this->root, true, false, false, 'none', ['todos']);
+
+        $package = json_decode((string) file_get_contents($this->root.'/package.json'), true);
+        $this->assertSame('file:../api-client', $package['dependencies']['@laravel-streams/api-client']);
+    }
+
+    public function test_the_broken_emitted_spec_is_repaired_on_a_re_onboard(): void
+    {
+        $this->scaffoldNpmApp();
+        file_put_contents($this->root.'/package.json', json_encode([
+            'private' => true,
+            'type' => 'module',
+            'dependencies' => ['@laravel-streams/api-client' => 'file:../_packages/api-client'],
+        ]));
+
+        (new SurfaceEmitter)->emit($this->root, true, false, false, 'none', ['todos']);
+
+        $package = json_decode((string) file_get_contents($this->root.'/package.json'), true);
+        $this->assertSame('^3.0.0', $package['dependencies']['@laravel-streams/api-client']);
+    }
+
+    /**
+     * A laravel/laravel-shaped app: ensureVite() only edits files that already
+     * exist, so these two have to be present for the frontend wiring to run.
+     */
+    protected function scaffoldNpmApp(): void
+    {
+        file_put_contents($this->root.'/vite.config.js', <<<'JS'
+import { defineConfig } from 'vite';
+import laravel from 'laravel-vite-plugin';
+
+export default defineConfig({
+    plugins: [
+        laravel({
+            input: ['resources/css/app.css', 'resources/js/app.js'],
+            refresh: true,
+        }),
+    ],
+});
+JS);
+
+        file_put_contents($this->root.'/package.json', json_encode([
+            'private' => true,
+            'type' => 'module',
+            'scripts' => ['build' => 'vite build'],
+            'devDependencies' => ['vite' => '^6.0.0'],
+        ]));
+
+        mkdir($this->root.'/resources/js', 0777, true);
+    }
+
+    /**
+     * Binding names a JS module's named imports bring in, alias-aware.
+     *
+     * @return list<string>
+     */
+    protected function importedNames(string $js, string $module): array
+    {
+        $pattern = '/import\s+(?:\{\s*(?P<braced>[^}]*)\}|(?P<default>[A-Za-z_$][\w$]*))\s+from\s+["\']'
+            .preg_quote($module, '/').'["\']/';
+
+        if (preg_match_all($pattern, $js, $matches) === false) {
+            return [];
+        }
+
+        $names = [];
+
+        foreach ($matches['braced'] as $braced) {
+            foreach (explode(',', $braced) as $binding) {
+                $binding = trim((string) preg_replace('/\s+as\s+.*$/s', '', trim($binding)));
+                if ($binding !== '' && $binding !== 'default') {
+                    $names[] = $binding;
+                }
+            }
+        }
+
+        foreach ($matches['default'] as $binding) {
+            if ($binding !== '') {
+                $names[] = $binding;
+            }
+        }
+
+        return $names;
     }
 
     /**

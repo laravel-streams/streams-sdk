@@ -71,8 +71,6 @@ final class SurfaceEmitter
             $this->write($base.'/app/Domains/Admin/Panel/Forms/LoginForm.php', $this->loginForm(), $force, $files, $skipped);
             $this->write($base.'/app/Domains/Admin/Panel/Pages/Login.php', $this->loginPage(), $force, $files, $skipped);
             $this->write($base.'/app/Http/Middleware/EnsureEnvAdmin.php', $this->middleware(), $force, $files, $skipped);
-            $this->write($base.'/resources/views/layouts/admin-login.blade.php', $this->loginLayout(), $force, $files, $skipped);
-            $this->write($base.'/resources/views/livewire/admin/login.blade.php', $this->loginLivewireView(), $force, $files, $skipped);
             $this->ensureAdminRoutes($base, $files, $skipped);
             $this->seedEnvState($base, $files, $skipped);
         }
@@ -534,7 +532,7 @@ abstract class BasicPage extends Page
 
     public ?array $data = [];
 
-    protected static string $view;
+    protected static string $view = 'livewire.app.basic-page';
 
     /**
      * Pages override this to render their forms, tables and actions.
@@ -549,18 +547,24 @@ PHP;
     }
 
     /**
-     * The Blade the Page base renders for a BasicPage: the panel's page shell
-     * with centered content, and no background mesh (that is the app's own
-     * decoration in the reference app, not part of the shell).
+     * The Blade the Page base renders for a BasicPage: the panel's own page
+     * shell with the components centered in it, and no background mesh (that is
+     * the app's own decoration in the reference app, not part of the shell).
+     * A page's components are either Livewire class names or built components,
+     * so the shell renders each half its own way.
      */
     protected function basicPageView(): string
     {
         return <<<'HTML'
-<x-ui::page>
-    <div class="mx-auto flex min-h-screen w-full max-w-lg flex-col justify-center px-4 py-10 sm:py-14">
-        <div class="rounded-xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
+<x-ui::page @class(['relative flex min-h-screen w-full overflow-hidden'])>
+    <div class="relative z-10 flex min-h-screen w-full flex-col p-8">
+        <div class="m-auto flex w-full flex-col items-center">
             @foreach ($this->getComponents() as $component)
-                {!! $component->render() !!}
+                @if (is_string($component))
+                    @livewire($component)
+                @else
+                    {!! $component->render() !!}
+                @endif
             @endforeach
         </div>
     </div>
@@ -694,8 +698,6 @@ use App\Domains\Admin\Panel\Forms\LoginForm;
 
 class Login extends BasicPage
 {
-    protected static string $view = 'livewire.admin.login';
-
     public function boot(): void
     {
         LoginForm::register($this);
@@ -744,57 +746,6 @@ class EnsureEnvAdmin
 }
 
 PHP;
-    }
-
-    protected function loginLayout(): string
-    {
-        return <<<'HTML'
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="csrf-token" content="{{ csrf_token() }}">
-    <title>Admin</title>
-    {!! \Streams\Core\Support\Facades\Assets::collection('styles')->tags() !!}
-    @vite(['resources/css/app.css', 'resources/js/app.js'])
-    @livewireStyles
-</head>
-<body class="min-h-screen bg-slate-50 font-sans text-slate-900 antialiased">
-    <main class="mx-auto flex min-h-screen w-full max-w-lg flex-col px-4 py-10 sm:py-14">
-        <div class="rounded-xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
-            {!! $slot !!}
-        </div>
-
-        <p class="mt-6 text-center text-sm text-slate-500">
-            <a class="font-medium text-slate-700 underline decoration-slate-300 underline-offset-2 hover:text-slate-900 hover:decoration-slate-500" href="/">Back to todos</a>
-        </p>
-    </main>
-    {!! \Streams\Core\Support\Facades\Assets::collection('scripts')->tags() !!}
-    @livewireScripts
-</body>
-</html>
-HTML;
-    }
-
-    protected function loginLivewireView(): string
-    {
-        return <<<'HTML'
-<div>
-    <h1 class="text-2xl font-semibold tracking-tight text-slate-900">Admin</h1>
-    <p class="mt-1 text-sm text-slate-600">Panel sign-in for the Todos demo.</p>
-
-    @error('email')
-        <p class="mt-4 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
-            {{ $message }}
-        </p>
-    @enderror
-
-    @foreach ($this->getComponents() as $component)
-        {!! $component->render() !!}
-    @endforeach
-</div>
-HTML;
     }
 
     /**

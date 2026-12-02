@@ -2,6 +2,8 @@
 
 namespace Streams\Sdk\Tests\Console\Onboard;
 
+use BladeUI\Heroicons\BladeHeroiconsServiceProvider;
+use BladeUI\Icons\BladeIconsServiceProvider;
 use Composer\Autoload\ClassLoader;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Testing\TestResponse;
@@ -73,6 +75,12 @@ class OnboardBootTest extends SdkTestCase
         }
 
         $providers[] = LivewireServiceProvider::class;
+        // The panel page the emitted BasicPage renders pulls blade-icons
+        // components (`x-heroicon-o-x-mark` in `x-ui::messages`). A real app
+        // gets those two providers from Composer package discovery, which
+        // Testbench does not run, so they are listed here as well.
+        $providers[] = BladeIconsServiceProvider::class;
+        $providers[] = BladeHeroiconsServiceProvider::class;
         $providers[] = UiServiceProvider::class;
         // Last, so each one boots after the package before it: this mirrors a
         // real app, where the providers Composer discovers boot ahead of the
@@ -183,6 +191,9 @@ class OnboardBootTest extends SdkTestCase
 
         $this->assertMatchesRegularExpression('/<script[^>]+livewire/i', $html);
         $this->assertStringNotContainsString('livewireScriptConfig', $html);
+        // The BasicPage shell is what put the form on the page: the panel's page
+        // component with the centered container the login form sits in.
+        $this->assertStringContainsString('m-auto flex w-full flex-col items-center', $html);
 
         // 4. The login page is reachable as a Livewire component over the
         // update endpoint. An unregistered component is a 404 and a missing
@@ -223,9 +234,11 @@ class OnboardBootTest extends SdkTestCase
 
         // 6. The domain page the recipe emitted is routed inside the panel. It
         // is reached through the panel path, not the stream's own slug, and used
-        // to be a 404 because pages were registered by glob. Rendering it is a
-        // separate defect (the emitted page class carries no `$view`) and is
-        // reported alongside this test.
+        // to be a 404 because pages were registered by glob. The page now renders
+        // through the BasicPage shell, and rendering it in full still fails for a
+        // reason this harness cannot satisfy: streams/core reads an addon asset
+        // path off the application base path, which here is the Testbench
+        // skeleton rather than the emitted root. Reported alongside this test.
         $manage = $this->withSession(['env_admin' => true])->get('/admin/todos');
 
         $this->assertNotSame(404, $manage->getStatusCode(), $this->failureOutput($manage));

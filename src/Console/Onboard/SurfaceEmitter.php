@@ -73,6 +73,7 @@ final class SurfaceEmitter
 
         if ($panel && $auth === 'env-admin') {
             $this->write($base.'/app/Livewire/BasicPage.php', $this->basicPage(), $force, $files, $skipped);
+            $this->write($base.'/resources/views/livewire/app/basic-page.blade.php', $this->basicPageView(), $force, $files, $skipped);
             $this->write($base.'/app/Domains/Admin/Panel/Forms/LoginForm.php', $this->loginForm(), $force, $files, $skipped);
             $this->write($base.'/app/Domains/Admin/Panel/Pages/Login.php', $this->loginPage(), $force, $files, $skipped);
             $this->write($base.'/app/Http/Middleware/EnsureEnvAdmin.php', $this->middleware(), $force, $files, $skipped);
@@ -549,6 +550,11 @@ abstract class PanelPage extends StreamsPanelPage
 PHP;
     }
 
+    /**
+     * The app-side base for non-panel pages, matching the reference layout: the
+     * streams/ui Page base owns the render and the layout, and HasComponents
+     * owns the component list a page renders.
+     */
     protected function basicPage(): string
     {
         return <<<'PHP'
@@ -556,32 +562,50 @@ PHP;
 
 namespace App\Livewire;
 
-use Livewire\Component;
-use Illuminate\Contracts\View\View;
-use Streams\Ui\Livewire\Forms\InteractsWithForms;
-use Streams\Ui\Builders\Concerns\HasComponents;
+use Streams\Ui\Builders\Concerns as Common;
+use Streams\Ui\Livewire\Pages\Page;
 
 /**
  * Lightweight Livewire host for non-panel pages (e.g. login) without table/action chrome.
  */
-abstract class BasicPage extends Component
+abstract class BasicPage extends Page
 {
-    use HasComponents;
-    use InteractsWithForms;
+    use Common\HasComponents;
 
     public ?array $data = [];
 
     protected static string $view;
 
-    protected static string $layout = 'layouts.admin-login';
-
-    public function render(): View
+    /**
+     * Pages override this to render their forms, tables and actions.
+     */
+    public function getComponents(): array
     {
-        return view(static::$view)->layout(static::$layout);
+        return [];
     }
 }
 
 PHP;
+    }
+
+    /**
+     * The Blade the Page base renders for a BasicPage: the panel's page shell
+     * with centered content, and no background mesh (that is the app's own
+     * decoration in the reference app, not part of the shell).
+     */
+    protected function basicPageView(): string
+    {
+        return <<<'HTML'
+<x-ui::page>
+    <div class="mx-auto flex min-h-screen w-full max-w-lg flex-col justify-center px-4 py-10 sm:py-14">
+        <div class="rounded-xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
+            @foreach ($this->getComponents() as $component)
+                {!! $component->render() !!}
+            @endforeach
+        </div>
+    </div>
+</x-ui::page>
+HTML;
     }
 
     protected function loginForm(): string

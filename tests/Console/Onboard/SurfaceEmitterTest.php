@@ -162,6 +162,85 @@ class SurfaceEmitterTest extends SdkTestCase
         $this->assertStringContainsString('@livewireScripts', $html);
     }
 
+    /**
+     * The non-panel base an onboarded app gets has to match the reference: the
+     * streams/ui Page base owns render() and the page shell, and HasComponents
+     * owns the component list, so the app class only declares its view and its
+     * components. A bare `Livewire\Component` with a hand-rolled render() gets
+     * neither the page shell nor the builder component wiring.
+     */
+    public function test_the_basic_page_extends_the_streams_page_base_and_uses_has_components(): void
+    {
+        $result = (new SurfaceEmitter)->emit($this->root, false, true, true, 'env-admin', ['todos']);
+
+        $this->assertEmittedPhpParses($result['files']);
+
+        $page = $this->root.'/app/Livewire/BasicPage.php';
+
+        // file_get_contents() on a missing file warns and returns '', which
+        // would leave the absence checks below vacuously true.
+        $this->assertFileExists($page);
+        $this->assertContains($page, $result['files']);
+
+        $php = (string) file_get_contents($page);
+
+        $this->assertStringContainsString('use Streams\Ui\Livewire\Pages\Page;', $php);
+        $this->assertStringContainsString('use Streams\Ui\Builders\Concerns as Common;', $php);
+        $this->assertStringContainsString('use Common\HasComponents;', $php);
+        $this->assertStringContainsString('abstract class BasicPage extends Page', $php);
+        $this->assertStringContainsString('public ?array $data = [];', $php);
+        $this->assertStringContainsString('protected static string $view;', $php);
+        $this->assertStringContainsString('public function getComponents(): array', $php);
+        $this->assertStringContainsString('return [];', $php);
+
+        $this->assertStringNotContainsString('extends Component', $php);
+        $this->assertStringNotContainsString('Livewire\Component', $php);
+        // The Page base owns the layout and the render, so the app class does not.
+        $this->assertStringNotContainsString('protected static string $layout', $php);
+        $this->assertStringNotContainsString('public function render(', $php);
+
+        // The login page still hangs off it and supplies its own components.
+        $login = (string) file_get_contents($this->root.'/app/Domains/Admin/Panel/Pages/Login.php');
+        $this->assertStringContainsString('class Login extends BasicPage', $login);
+        $this->assertStringContainsString('public function getComponents(): array', $login);
+    }
+
+    /**
+     * The shell the Page base renders for a BasicPage: the panel's page
+     * component with centered content, rendering the page's own components.
+     */
+    public function test_the_env_admin_recipe_emits_the_basic_page_shell(): void
+    {
+        $result = (new SurfaceEmitter)->emit($this->root, false, true, true, 'env-admin', ['todos']);
+
+        $view = $this->root.'/resources/views/livewire/app/basic-page.blade.php';
+
+        $this->assertContains($view, $result['files']);
+        $this->assertFileExists($view);
+
+        $html = (string) file_get_contents($view);
+
+        $this->assertStringContainsString('<x-ui::page>', $html);
+        $this->assertStringContainsString('@foreach ($this->getComponents() as $component)', $html);
+        $this->assertStringContainsString('{!! $component->render() !!}', $html);
+        $this->assertStringContainsString('</x-ui::page>', $html);
+    }
+
+    /**
+     * Both files belong to the env-admin login surface: a panel without the
+     * login emits neither.
+     */
+    public function test_a_panel_without_env_admin_emits_no_basic_page(): void
+    {
+        $result = (new SurfaceEmitter)->emit($this->root, false, true, true, 'none', ['todos']);
+
+        $this->assertEmittedPhpParses($result['files']);
+
+        $this->assertFileDoesNotExist($this->root.'/app/Livewire/BasicPage.php');
+        $this->assertFileDoesNotExist($this->root.'/resources/views/livewire/app/basic-page.blade.php');
+        $this->assertStringNotContainsString('BasicPage', (string) file_get_contents($this->root.'/app/Providers/StreamsServiceProvider.php'));
+    }
+
     public function test_a_panel_with_no_resource_node_registers_nothing(): void
     {
         $result = (new SurfaceEmitter)->emit($this->root, false, true, true, 'env-admin', ['todos']);

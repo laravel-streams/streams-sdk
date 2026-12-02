@@ -15,19 +15,13 @@ use Streams\Sdk\Support\AppTree;
 final class SurfaceEmitter
 {
     /**
-     * npm dependencies the emitted front-end entry imports, and the specs every
-     * earlier SDK emitted for them. A spec in the second list is this class's
-     * own mistake on disk, so re-onboarding repairs it; anything else in
-     * package.json is the app's choice.
+     * npm dependencies the emitted front-end entry imports, and the spec this
+     * SDK emits for each of them. Anything already in package.json is the
+     * app's own choice and survives a re-onboard.
      */
     private const DEPENDENCIES = [
-        '@laravel-streams/api-client' => '^3.0.0',
+        '@laravel-streams/api-client' => '^3.1.0',
         'alpinejs' => '^3.14.0',
-    ];
-
-    /** @var array<string, list<string>> */
-    private const REPAIRABLE_DEPENDENCY_SPECS = [
-        '@laravel-streams/api-client' => ['file:../_packages/api-client'],
     ];
 
     /**
@@ -362,32 +356,19 @@ HTML;
     }
 
     /**
-     * The public Alpine entry.
-     *
-     * The import list is a contract with the PUBLISHED package, not with the
-     * api-client checkout: a fresh app installs @laravel-streams/api-client
-     * from npm, where the latest release (3.0.0) exports no `CsrfMiddleware`.
-     * Importing a name the installed bundle does not export fails the Vite
-     * build, so no public/build/manifest.json is ever written, the panel
-     * layout's @vite() throws ViteManifestNotFound, and every panel page
-     * returns HTTP 500. Pinned by
-     * SurfaceEmitterTest::test_the_emitted_entry_imports_only_published_exports.
+     * The public Alpine entry. The api-client's `CsrfMiddleware` carries the
+     * CSRF token, so the entry sets no header of its own.
      */
     protected function alpine(): string
     {
         return <<<'JS'
 // Public todos Alpine entry is app-owned after first onboard emit. Customize resources/js/todos.js.
 import Alpine from 'alpinejs';
-import { Client } from '@laravel-streams/api-client';
-
-// Laravel hands the CSRF token to the page through the meta tag in
-// resources/views/todos.blade.php, so the entry needs nothing beyond Client.
-// Once your app runs api-client 3.1 or newer, prefer its CsrfMiddleware.
-const csrfToken = document.querySelector('meta[name="csrf-token"]')?.content ?? null;
+import { Client, CsrfMiddleware } from '@laravel-streams/api-client';
 
 const client = new Client({
     baseURL: '/api/',
-    request: csrfToken ? { headers: { 'X-CSRF-TOKEN': csrfToken } } : {},
+    middleware: [new CsrfMiddleware()],
 });
 
 Alpine.data('todosPage', () => ({
@@ -451,18 +432,17 @@ JS;
     }
 
     /**
-     * npm specs only: a `file:` path is resolved against the *app*, so
-     * `file:../_packages/api-client` — a path inside the Streams monorepo
-     * checkout — silently installs nothing in a normal app (npm exits 0, links
-     * a directory that does not exist) and the build cannot resolve the
-     * client. 3.0.0 is the newest published release; the caret also picks up
-     * 3.1.0 once it is published, and the emitted entry imports names both
-     * versions export.
+     * Registry specs only: the client is a published package and a `file:` path
+     * is resolved against the *app*, so a path inside the Streams monorepo
+     * checkout silently installs nothing in a normal app (npm exits 0, links a
+     * directory that does not exist) and the build cannot resolve the client.
+     * ^3.1.0 is the line the emitted entry imports from — `CsrfMiddleware` is
+     * exported there, so the spec has to reach it.
      *
-     * Only the specs this SDK itself emitted are replaced. Any other pin is
-     * the app's own decision (a local `link:` while working on the client, a
-     * held-back version) and survives untouched, so re-onboarding does not
-     * police package.json.
+     * package.json is written only where the dependency is absent. Any spec the
+     * app already has is its own decision (a local `link:` while working on the
+     * client, a held-back version) and survives untouched, so re-onboarding
+     * does not police package.json.
      *
      * @param  list<string>  $files
      * @param  list<string>  $skipped
@@ -483,9 +463,9 @@ JS;
         foreach (self::DEPENDENCIES as $name => $constraint) {
             $current = $json['dependencies'][$name] ?? null;
 
-            // Absent (a fresh app) or a spec this class emitted before.
-            $writable = $current === null
-                || in_array($current, array_merge([$constraint], self::REPAIRABLE_DEPENDENCY_SPECS[$name] ?? []), true);
+            // Absent (a fresh app) or the spec this class emits; the app's own
+            // pin is left alone.
+            $writable = $current === null || $current === $constraint;
 
             if (! $writable) {
                 continue;

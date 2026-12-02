@@ -14,12 +14,14 @@ class SurfaceEmitterTest extends SdkTestCase
     /**
      * Export names of the PUBLISHED @laravel-streams/api-client, read from the
      * `export { … }` statement of dist/module.js of the installed 3.0.0 tarball
-     * on 2026-11-29 (`npm view @laravel-streams/api-client version` => 3.0.0).
+     * on 2026-11-29 (`npm view @laravel-streams/api-client version` => 3.0.0),
+     * plus `CsrfMiddleware`: the name the 3.1 line adds, which the emitted
+     * entry imports and the DEPENDENCIES spec in SurfaceEmitter now requires.
      *
      * The published release — not the api-client checkout next to this repo — is
      * what a fresh app installs, so it is what the emitted entry compiles
-     * against. Importing `CsrfMiddleware` (source on master, unreleased 3.1.0)
-     * made Vite abort with `"CsrfMiddleware" is not exported by
+     * against. Importing a name the installed bundle does not export made Vite
+     * abort with `"X" is not exported by
      * node_modules/@laravel-streams/api-client/dist/module.js`; the build wrote
      * no public/build/manifest.json, and the panel layout's @vite() then threw
      * ViteManifestNotFound on every panel page.
@@ -29,6 +31,7 @@ class SurfaceEmitterTest extends SdkTestCase
         'Client',
         'Criteria',
         'CriteriaMiddleware',
+        'CsrfMiddleware',
         'Entries',
         'ETagMiddleware',
         'FetchError',
@@ -367,6 +370,12 @@ PHP);
         $imported = $this->importedNames($js, '@laravel-streams/api-client');
 
         $this->assertContains('Client', $imported, 'the emitted entry should talk to the API through api-client');
+        $this->assertContains('CsrfMiddleware', $imported, 'the emitted entry should get its CSRF token from the client');
+
+        // The middleware owns the token, so the entry reads no meta tag and
+        // sets no header of its own.
+        $this->assertStringNotContainsString('meta[name="csrf-token"]', $js);
+        $this->assertStringNotContainsString('X-CSRF-TOKEN', $js);
 
         $undeclared = array_values(array_diff($imported, self::PUBLISHED_API_CLIENT_EXPORTS));
         $this->assertSame(
@@ -390,8 +399,9 @@ PHP);
         // `file:../_packages/api-client` is a path inside the Streams monorepo
         // checkout. In an app it installs nothing (npm exits 0 and links a
         // directory that is not there), so the spec has to be a registry range
-        // over the published line — the caret also picks up 3.1.0 once released.
-        $this->assertSame('^3.0.0', $package['dependencies']['@laravel-streams/api-client'] ?? null);
+        // over the published line — and it has to be 3.1 or newer, the line
+        // that exports the CsrfMiddleware the emitted entry imports.
+        $this->assertSame('^3.1.0', $package['dependencies']['@laravel-streams/api-client'] ?? null);
         $this->assertStringNotContainsString('file:', (string) ($package['dependencies']['@laravel-streams/api-client'] ?? null));
         $this->assertSame('^3.14.0', $package['dependencies']['alpinejs'] ?? null);
         $this->assertStringContainsString(
@@ -399,6 +409,13 @@ PHP);
             (string) file_get_contents($this->root.'/vite.config.js'),
         );
         $this->assertContains($this->root.'/vite.config.js', $result['files']);
+
+        // Nothing the SDK emits may point at the monorepo layout.
+        foreach (array_merge($result['files'], [$this->root.'/resources/js/todos.js']) as $path) {
+            $emitted = (string) file_get_contents($path);
+            $this->assertStringNotContainsString('_packages', $emitted, $path.' points at the Streams monorepo');
+            $this->assertStringNotContainsString('file:../', $emitted, $path.' points at the Streams monorepo');
+        }
     }
 
     /**
@@ -422,15 +439,14 @@ PHP);
         (new SurfaceEmitter)->emit($this->root, true, false, false, 'none', ['todos']);
 
         $package = json_decode((string) file_get_contents($this->root.'/package.json'), true);
-        $this->assertSame('^3.0.0', $package['dependencies']['@laravel-streams/api-client'] ?? null);
+        $this->assertSame('^3.1.0', $package['dependencies']['@laravel-streams/api-client'] ?? null);
         $this->assertSame('^3.14.0', $package['dependencies']['alpinejs'] ?? null);
     }
 
     /**
-     * package.json is app-owned: re-onboarding repairs the spec this SDK
-     * emitted (the broken `file:../_packages/api-client`) and leaves a pin the
-     * app chose alone — a monorepo dev linking the client locally would
-     * otherwise lose the link on every onboard run.
+     * package.json is app-owned: re-onboarding declares what is absent and
+     * leaves a pin the app chose alone — a monorepo dev linking the client
+     * locally would otherwise lose the link on every onboard run.
      */
     public function test_the_app_own_client_pin_survives_a_re_onboard(): void
     {
@@ -447,13 +463,19 @@ PHP);
         $this->assertSame('file:../api-client', $package['dependencies']['@laravel-streams/api-client']);
     }
 
-    public function test_the_broken_emitted_spec_is_repaired_on_a_re_onboard(): void
+    /**
+     * The same rule covers a version pin, including the spec an earlier SDK
+     * emitted: only the current constraint is recognised as this class's own,
+     * so upgrading an existing app's client is the app's call (and its seeded
+     * resources/js/todos.js was never rewritten either).
+     */
+    public function test_an_existing_client_spec_is_not_rewritten_on_a_re_onboard(): void
     {
         $this->scaffoldNpmApp();
         file_put_contents($this->root.'/package.json', json_encode([
             'private' => true,
             'type' => 'module',
-            'dependencies' => ['@laravel-streams/api-client' => 'file:../_packages/api-client'],
+            'dependencies' => ['@laravel-streams/api-client' => '^3.0.0'],
         ]));
 
         (new SurfaceEmitter)->emit($this->root, true, false, false, 'none', ['todos']);

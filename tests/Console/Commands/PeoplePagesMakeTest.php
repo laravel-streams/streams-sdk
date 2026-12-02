@@ -4,9 +4,12 @@ namespace Streams\Sdk\Tests\Console\Commands;
 
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\File;
+use Streams\Sdk\Console\Make\ComponentRenderer;
 use Streams\Sdk\Support\AppTree;
 use Streams\Sdk\Tests\SdkTestCase;
 use Streams\Sdk\Tests\Support\GoldenFiles;
+use Streams\Ui\Builders\Inputs\TextareaInput;
+use Streams\Ui\Builders\Inputs\ToggleInput;
 
 class PeoplePagesMakeTest extends SdkTestCase
 {
@@ -44,6 +47,23 @@ class PeoplePagesMakeTest extends SdkTestCase
         $this->assertSame('modal', $tree->node('people.actions.add')['type']);
         $this->assertSame('form', $tree->type('people.actions.add.form'));
         $this->assertSame([], File::allFiles($this->output));
+    }
+
+    public function test_input_for_maps_boolean_to_toggle_input(): void
+    {
+        $this->assertSame('ToggleInput', ComponentRenderer::INPUTS['boolean']);
+        $this->assertSame('ToggleInput', ComponentRenderer::inputFor('boolean'));
+        $this->assertNotSame('Toggle', ComponentRenderer::inputFor('boolean'));
+        $this->assertTrue(class_exists(ToggleInput::class));
+
+        $this->assertSame('TextareaInput', ComponentRenderer::INPUTS['text']);
+        $this->assertSame('TextareaInput', ComponentRenderer::inputFor('text'));
+        $this->assertNotSame('TextInput', ComponentRenderer::inputFor('text'));
+        $this->assertTrue(class_exists(TextareaInput::class));
+
+        $this->assertSame('TextInput', ComponentRenderer::inputFor('string'));
+        $this->assertSame('TextInput', ComponentRenderer::inputFor('email'));
+        $this->assertSame('TextInput', ComponentRenderer::inputFor(null));
     }
 
     protected function make(array $arguments = []): array

@@ -238,9 +238,9 @@ PHP;
      * — including a missing type — renders as a text input.
      */
     public const INPUTS = [
-        'boolean' => 'Toggle',
+        'boolean' => 'ToggleInput',
         'string' => 'TextInput',
-        'text' => 'TextInput',
+        'text' => 'TextareaInput',
     ];
 
     public static function inputFor(?string $type): string

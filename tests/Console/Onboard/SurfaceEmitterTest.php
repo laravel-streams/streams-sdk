@@ -244,6 +244,50 @@ class SurfaceEmitterTest extends SdkTestCase
         $this->assertStringNotContainsString('BasicPage', (string) file_get_contents($this->root.'/app/Providers/StreamsServiceProvider.php'));
     }
 
+    /**
+     * Generated manage pages extend Streams\Ui\Livewire\Pages\PanelPage directly
+     * (see ComponentRenderer), so the seeded App\Livewire\PanelPage base was a
+     * class nothing in an onboarded app extended or imported.
+     */
+    public function test_a_panel_recipe_emits_no_app_owned_panel_page_base(): void
+    {
+        $result = (new SurfaceEmitter)->emit($this->root, true, true, true, 'env-admin', ['todos']);
+
+        $this->assertEmittedPhpParses($result['files']);
+        $this->assertNoPanelPageBaseEmitted($this->root, $result);
+
+        // A nested root keeps the second recipe's files out of the first one's
+        // list, and tearDown() deletes the whole tree.
+        $panelOnly = $this->root.'/panel-only';
+        mkdir($panelOnly, 0777, true);
+
+        $result = (new SurfaceEmitter)->emit($panelOnly, false, false, true, 'none', ['todos']);
+
+        $this->assertEmittedPhpParses($result['files']);
+        $this->assertNoPanelPageBaseEmitted($panelOnly, $result);
+    }
+
+    /**
+     * @param  array{files: list<string>, skipped: list<string>}  $result
+     */
+    protected function assertNoPanelPageBaseEmitted(string $root, array $result): void
+    {
+        $path = $root.'/app/Livewire/PanelPage.php';
+
+        $this->assertFileDoesNotExist($path);
+        $this->assertNotContains($path, $result['files']);
+        $this->assertNotContains($path, $result['skipped']);
+
+        // Nothing emitted may point at the class that is no longer seeded.
+        foreach ($result['files'] as $file) {
+            if (! str_ends_with($file, '.php')) {
+                continue;
+            }
+
+            $this->assertStringNotContainsString('App\Livewire\PanelPage', (string) file_get_contents($file), $file.' references App\Livewire\PanelPage');
+        }
+    }
+
     public function test_a_panel_with_no_resource_node_registers_nothing(): void
     {
         $result = (new SurfaceEmitter)->emit($this->root, false, true, true, 'env-admin', ['todos']);

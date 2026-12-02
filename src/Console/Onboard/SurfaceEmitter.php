@@ -61,9 +61,9 @@ final class SurfaceEmitter
             $this->ensureVite($base, $files, $skipped);
         }
 
-        if ($panel) {
-            $this->write($base.'/app/Livewire/PanelPage.php', $this->panelPage(), $force, $files, $skipped);
-        }
+        // No app-side panel page base is seeded: generated pages extend
+        // Streams\Ui\Livewire\Pages\PanelPage directly, so an App\Livewire\PanelPage
+        // stub was dead code in every onboarded app.
 
         if ($panel && $auth === 'env-admin') {
             $this->write($base.'/app/Livewire/BasicPage.php', $this->basicPage(), $force, $files, $skipped);
@@ -508,26 +508,6 @@ JS;
         );
         file_put_contents($path, $contents);
         $files[] = $path;
-    }
-
-    protected function panelPage(): string
-    {
-        return <<<'PHP'
-<?php
-
-namespace App\Livewire;
-
-use Streams\Ui\Livewire\Pages\PanelPage as StreamsPanelPage;
-
-/**
- * Seeded base so generated manage pages can extend App\Livewire\PanelPage.
- * The real layout lives in streams/ui.
- */
-abstract class PanelPage extends StreamsPanelPage
-{
-}
-
-PHP;
     }
 
     /**

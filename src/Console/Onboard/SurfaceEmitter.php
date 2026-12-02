@@ -40,10 +40,16 @@ final class SurfaceEmitter
         $files = [];
         $skipped = [];
 
+        // The login page is a standalone Livewire component: no panel resource
+        // declares it in getPages(), so the provider registers it itself.
+        $standalonePages = $panel && $auth === 'env-admin'
+            ? ['\App\Domains\Admin\Panel\Pages\Login::class']
+            : [];
+
         // The provider registers the panel as well as the API routes, so a
         // panel-only recipe needs it too; only the API keys belong to $api.
         if ($panel || $api) {
-            $this->write($base.'/app/Providers/StreamsServiceProvider.php', $this->provider($base, $panel, $api, $auth), $force, $files, $skipped);
+            $this->write($base.'/app/Providers/StreamsServiceProvider.php', $this->provider($base, $panel, $api, $auth, $standalonePages), $force, $files, $skipped);
             $this->ensureProviderListed($base, $force, $files, $skipped);
         }
 
@@ -132,7 +138,12 @@ final class SurfaceEmitter
         return "'web'";
     }
 
-    protected function provider(string $base, bool $panel, bool $api, string $auth): string
+    /**
+     * @param  list<string>  $standalonePages  Leading-backslash qualified standalone
+     *                                         Livewire page classes to register as
+     *                                         components (the env-admin login).
+     */
+    protected function provider(string $base, bool $panel, bool $api, string $auth, array $standalonePages = []): string
     {
         // ADR 0019 rule 5: a page is routed only through its resource's
         // getPages(), so the panel registers resources. Sweeping the Pages
@@ -164,10 +175,34 @@ PHP
 
         $apiImport = $api ? "use Streams\\Api\\Support\\Facades\\API;\n" : '';
 
+        // A standalone page (the env-admin login) has no resource to route it, so
+        // the provider registers it as a Livewire component. Nothing else emits a
+        // standalone page, so a panel-only provider keeps neither the import nor
+        // the $components array.
+        $livewire = $panel && $auth === 'env-admin' && $standalonePages !== [];
+        $livewireImport = $livewire ? "use Livewire\\Livewire;\n" : '';
+        $componentsProperty = '';
+        $componentsLoop = '';
+
+        if ($livewire) {
+            $entries = implode('', array_map(
+                fn (string $class): string => "        {$class},\n",
+                $standalonePages,
+            ));
+
+            $componentsProperty = "    // Standalone Livewire pages: no panel resource routes them, so\n"
+                ."    // this provider registers them as components.\n"
+                ."    protected array \$components = [\n{$entries}    ];\n\n";
+
+            $componentsLoop = "        foreach (\$this->components as \$component) {\n"
+                ."            Livewire::component(\$component);\n"
+                .'        }';
+        }
+
         $authNote = $auth === 'env-admin' ? '        // Panel login is the env-admin middleware on /admin.' : '';
 
         $boot = implode("\n", array_values(array_filter(
-            [$apiCode, $panelCode, $authNote],
+            [$apiCode, $panelCode, $authNote, $componentsLoop],
             fn (string $code): bool => $code !== '',
         )));
 
@@ -177,10 +212,10 @@ PHP
 namespace App\\Providers;
 
 use Illuminate\\Support\\ServiceProvider;
-{$apiImport}
+{$livewireImport}{$apiImport}
 class StreamsServiceProvider extends ServiceProvider
 {
-    public function boot(): void
+{$componentsProperty}    public function boot(): void
     {
 {$boot}
     }

@@ -114,6 +114,31 @@ class SurfaceEmitterTest extends SdkTestCase
         $this->assertStringNotContainsString('TodosPagesManage::route(', $php);
     }
 
+    /**
+     * The env-admin login is a standalone Livewire page: no panel resource
+     * declares it in getPages() (ADR 0019 rule 5), so nothing routes or registers
+     * it. The provider owns that half — a $components list boot() hands to
+     * Livewire::component() — while the page keeps its plain web route.
+     */
+    public function test_the_env_admin_provider_registers_the_standalone_livewire_pages(): void
+    {
+        $result = (new SurfaceEmitter)->emit($this->root, false, true, true, 'env-admin', ['todos']);
+
+        $this->assertEmittedPhpParses($result['files']);
+
+        $php = (string) file_get_contents($this->root.'/app/Providers/StreamsServiceProvider.php');
+
+        $this->assertStringContainsString('use Livewire\Livewire;', $php);
+        $this->assertStringContainsString('protected array $components = [', $php);
+        $this->assertStringContainsString('\App\Domains\Admin\Panel\Pages\Login::class,', $php);
+        $this->assertStringContainsString('foreach ($this->components as $component) {', $php);
+        $this->assertStringContainsString('Livewire::component($component);', $php);
+
+        // Registration sits in boot(), not in a second method.
+        $boot = substr($php, (int) strpos($php, 'public function boot(): void'));
+        $this->assertStringContainsString('Livewire::component($component);', $boot);
+    }
+
     public function test_a_panel_with_no_resource_node_registers_nothing(): void
     {
         $result = (new SurfaceEmitter)->emit($this->root, false, true, true, 'env-admin', ['todos']);
@@ -156,6 +181,10 @@ class SurfaceEmitterTest extends SdkTestCase
         );
         $this->assertStringNotContainsString('use Streams\Api\Support\Facades\API;', $php);
         $this->assertStringNotContainsString('API::routeEntries()', $php);
+        // No env-admin surface, so no standalone Livewire page to register.
+        $this->assertStringNotContainsString('use Livewire\Livewire;', $php);
+        $this->assertStringNotContainsString('$components', $php);
+        $this->assertStringNotContainsString('Livewire::component(', $php);
 
         $this->assertStringContainsString(
             'App\Providers\StreamsServiceProvider::class,',

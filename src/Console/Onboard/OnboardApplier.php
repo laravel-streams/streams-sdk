@@ -3,33 +3,30 @@
 namespace Streams\Sdk\Console\Onboard;
 
 use Illuminate\Support\Facades\Process;
-use Throwable;
 
 /**
  * Runs generator steps implied by an OnboardRecipe.
  *
- * Implemented: Composer require streams/ui|api; domain scaffold; manage UI
+ * Implemented: domain scaffold; composer require streams/ui|api; manage UI
  * tree + Panel PHP when panels > 0. Alpine and tenancy remain pending.
  */
 final class OnboardApplier
 {
     /**
-     * The Composer package each require-credential step installs, keyed by step
-     * id. The constraint is the dev line this SDK is itself required on, so an
-     * onboarded app stays on the same train as streams/core + streams/sdk.
-     *
-     * @var array<string, array{package: string, constraint: string}>
+     * Version the require steps install. The SDK itself is pinned the same way
+     * (README: composer require streams/sdk:1.0.x-dev).
      */
-    public const REQUIRE_STEPS = [
-        'require-streams-ui' => ['package' => 'streams/ui', 'constraint' => 'streams/ui:1.0.x-dev'],
-        'require-streams-api' => ['package' => 'streams/api', 'constraint' => 'streams/api:1.0.x-dev'],
-    ];
+    public const REQUIRE_VERSION = '1.0.x-dev';
 
     /**
-     * Composer resolves a dependency graph and may download, so the 60 second
-     * process default is too tight for a cold vendor directory.
+     * Recipe step id => the Composer package that step installs.
+     *
+     * @var array<string, string>
      */
-    public const REQUIRE_TIMEOUT = 600;
+    public const REQUIRE_PACKAGES = [
+        'require-streams-ui' => 'streams/ui',
+        'require-streams-api' => 'streams/api',
+    ];
 
     public function __construct(
         protected DomainScaffold $domains = new DomainScaffold,
@@ -37,7 +34,6 @@ final class OnboardApplier
     ) {}
 
     /**
-     * @param  bool  $dryRun  report and print what each step would do without running or writing anything
      * @return list<array{id: string, status: string, note: string, detail?: array<string, mixed>}>
      */
     public function apply(OnboardRecipe $recipe, string $basePath, bool $force = false, bool $dryRun = false): array
@@ -48,25 +44,8 @@ final class OnboardApplier
         foreach ($recipe->plannedSteps() as $step) {
             $id = $step['id'];
 
-            if ($id === 'require-streams-api' && $step['status'] === 'pending-generator') {
-                $results[] = $this->requireStep($id, $recipe, $basePath, $dryRun);
-
-                continue;
-            }
-
             if (str_starts_with($id, 'domain-') && $step['status'] === 'pending-generator') {
                 $domain = substr($id, strlen('domain-'));
-
-                if ($dryRun) {
-                    $results[] = [
-                        'id' => $id,
-                        'status' => 'dry-run',
-                        'note' => 'Would write domain plumbing for '.$domain.' and validate its stream source',
-                    ];
-
-                    continue;
-                }
-
                 $emit = $this->domains->emit($domain, $basePath, $force);
 
                 $valid = $emit['validation']['valid'] ?? false;
@@ -88,13 +67,42 @@ final class OnboardApplier
             }
 
             if ($id === 'require-streams-ui' && $step['status'] === 'pending-generator') {
-                // One row per planned step, so the report keeps the ids the plan
-                // printed: the Composer requirement plus the manage UI scaffold
-                // that package provides.
-                $results[] = $this->mergeSteps(
-                    $this->requireStep($id, $recipe, $basePath, $dryRun),
-                    $this->manageUiStep($recipe, $basePath, $domainApplied, $dryRun),
-                );
+                $results[] = $this->requirePackage($id, $basePath, $dryRun);
+
+                $domain = $domainApplied ?? $recipe->sampleDomain;
+                if ($domain === null || $recipe->panels < 1) {
+                    $results[] = [
+                        'id' => 'manage-ui',
+                        'status' => 'skipped',
+                        'note' => 'No sample domain / panels to scaffold manage UI for',
+                    ];
+
+                    continue;
+                }
+
+                try {
+                    $emit = $this->manageUi->emit($domain, $basePath);
+                    OnboardLock::record($basePath, array_merge($emit['tree_files'] ?? [], $emit['php_files'] ?? []));
+
+                    $results[] = [
+                        'id' => 'manage-ui-'.$domain,
+                        'status' => 'applied',
+                        'note' => 'Manage UI tree + Panel PHP emitted',
+                        'detail' => $emit,
+                    ];
+                } catch (\Throwable $e) {
+                    $results[] = [
+                        'id' => 'manage-ui-'.$domain,
+                        'status' => 'failed',
+                        'note' => $e->getMessage(),
+                    ];
+                }
+
+                continue;
+            }
+
+            if (isset(self::REQUIRE_PACKAGES[$id]) && $step['status'] === 'pending-generator') {
+                $results[] = $this->requirePackage($id, $basePath, $dryRun);
 
                 continue;
             }
@@ -114,18 +122,6 @@ final class OnboardApplier
                 'status' => $step['status'],
                 'note' => $step['note'],
             ];
-        }
-
-        // A dry run writes nothing, which also covers the extra sample streams
-        // the surface step depends on below.
-        if ($dryRun) {
-            $results[] = [
-                'id' => 'surfaces',
-                'status' => 'dry-run',
-                'note' => 'Would write the API provider, public page, panel base, and env-admin login for the options that are on',
-            ];
-
-            return $results;
         }
 
         $streams = [];
@@ -163,48 +159,36 @@ final class OnboardApplier
     }
 
     /**
-     * Runs one `composer require` step, or says why it will not.
+     * Installs one Composer package the recipe asks for.
      *
-     * A package is only missing until Composer is told about it, so an app that
-     * already requires it is skipped rather than re-resolved: a second
-     * `composer require` rewrites the constraint and can move a version the
-     * app pinned on purpose.
+     * Already-present packages are skipped rather than re-resolved, because
+     * `composer require` on a pinned line rewrites the constraint and can pull
+     * a different build than the app was tested with. Under --dry-run the
+     * command is reported instead of run, which is how an agent reads the plan
+     * before spending install time.
      *
-     * @return array{id: string, status: string, note: string, detail: array<string, mixed>}
+     * @return array{id: string, status: string, note: string, detail?: array<string, mixed>}
      */
-    protected function requireStep(string $id, OnboardRecipe $recipe, string $basePath, bool $dryRun): array
+    protected function requirePackage(string $id, string $basePath, bool $dryRun): array
     {
-        $package = self::REQUIRE_STEPS[$id]['package'];
-        $command = 'composer require '.self::REQUIRE_STEPS[$id]['constraint'].' --no-interaction';
-        $detail = ['command' => $command, 'executed' => false];
+        $package = self::REQUIRE_PACKAGES[$id];
+        $command = 'composer require '.$package.':'.self::REQUIRE_VERSION;
+        $detail = ['command' => $command, 'package' => $package];
 
-        // A recipe that only points at a Streams API that already runs elsewhere
-        // needs no package in this app; wiring the client is the surface step.
-        if ($id === 'require-streams-api' && ! $recipe->api) {
+        if ($this->packagePresent($package, $basePath)) {
             return [
                 'id' => $id,
                 'status' => 'skipped',
-                'note' => 'Discovering an existing Streams API — no package to require here',
+                'note' => $package.' is already required — '.$command.' not run',
                 'detail' => $detail,
             ];
         }
 
-        // Nothing for Composer to add a requirement to (a temp tree under
-        // --check, a JS surface with no PHP app), and guessing would write one.
         if (! is_file(rtrim($basePath, '/').'/composer.json')) {
             return [
                 'id' => $id,
                 'status' => 'skipped',
-                'note' => "No composer.json at the app root to require {$package} into",
-                'detail' => $detail,
-            ];
-        }
-
-        if ($this->packageRequired($package, $basePath)) {
-            return [
-                'id' => $id,
-                'status' => 'skipped',
-                'note' => $package.' is already required — no composer require needed',
+                'note' => 'No composer.json at '.$basePath.' — run '.$command.' in the app root',
                 'detail' => $detail,
             ];
         }
@@ -218,27 +202,13 @@ final class OnboardApplier
             ];
         }
 
-        try {
-            $result = Process::path($basePath)
-                ->timeout(self::REQUIRE_TIMEOUT)
-                ->run(['composer', 'require', self::REQUIRE_STEPS[$id]['constraint'], '--no-interaction']);
-        } catch (Throwable $e) {
-            return [
-                'id' => $id,
-                'status' => 'failed',
-                'note' => $command.' could not run: '.$e->getMessage(),
-                'detail' => $detail,
-            ];
-        }
+        $process = Process::path($basePath)->timeout(900)->run($command);
 
-        $detail['executed'] = true;
-        $detail['output'] = trim($result->output());
-
-        if ($result->successful()) {
+        if ($process->successful()) {
             return [
                 'id' => $id,
                 'status' => 'applied',
-                'note' => 'Ran '.$command,
+                'note' => 'Installed '.$package,
                 'detail' => $detail,
             ];
         }
@@ -246,88 +216,34 @@ final class OnboardApplier
         return [
             'id' => $id,
             'status' => 'failed',
-            'note' => $command.' exited with '.var_export($result->exitCode(), true).': '
-                .(trim($result->errorOutput()) !== '' ? trim($result->errorOutput()) : trim($result->output())),
+            'note' => $command.' failed: '.(trim($process->errorOutput()."\n".$process->output()) ?: 'exit '.$process->exitCode()),
             'detail' => $detail,
         ];
     }
 
     /**
-     * The manage UI scaffold needs the streams/ui package, so it shares that
-     * step's row rather than inventing an id the plan never printed.
-     *
-     * @return array{id: string, status: string, note: string, detail?: array<string, mixed>}
+     * Whether the app already requires the package, or has it installed.
      */
-    protected function manageUiStep(OnboardRecipe $recipe, string $basePath, ?string $domainApplied, bool $dryRun): array
+    protected function packagePresent(string $package, string $basePath): bool
     {
-        $id = 'require-streams-ui';
-        $domain = $domainApplied ?? $recipe->sampleDomain;
+        $root = rtrim($basePath, '/');
 
-        if ($domain === null || $recipe->panels < 1) {
-            return [
-                'id' => $id,
-                'status' => 'skipped',
-                'note' => 'No sample domain / panels to scaffold manage UI for',
-            ];
-        }
-
-        if ($dryRun) {
-            return [
-                'id' => $id,
-                'status' => 'dry-run',
-                'note' => 'Would emit the manage UI tree + Panel PHP for '.$domain,
-            ];
-        }
-
-        try {
-            $emit = $this->manageUi->emit($domain, $basePath);
-            OnboardLock::record($basePath, array_merge($emit['tree_files'] ?? [], $emit['php_files'] ?? []));
-
-            return [
-                'id' => $id,
-                'status' => 'applied',
-                'note' => 'Manage UI tree + Panel PHP emitted',
-                'detail' => $emit,
-            ];
-        } catch (Throwable $e) {
-            return [
-                'id' => $id,
-                'status' => 'failed',
-                'note' => $e->getMessage(),
-            ];
-        }
-    }
-
-    /**
-     * Whether the app already asks Composer for a package: required in
-     * composer.json, or resolved into vendor/composer/installed.json.
-     */
-    protected function packageRequired(string $package, string $basePath): bool
-    {
-        foreach (['composer.json', 'vendor/composer/installed.json'] as $relative) {
-            $path = rtrim($basePath, '/').'/'.$relative;
-
-            if (! is_file($path)) {
-                continue;
-            }
-
-            $document = json_decode((string) file_get_contents($path), true);
-
-            if (! is_array($document)) {
-                continue;
-            }
-
-            foreach (['require', 'require-dev'] as $section) {
-                if (isset($document[$section]) && is_array($document[$section])
-                    && array_key_exists($package, $document[$section])) {
-                    return true;
+        $manifest = $root.'/composer.json';
+        if (is_file($manifest)) {
+            $decoded = json_decode((string) file_get_contents($manifest), true);
+            if (is_array($decoded)) {
+                foreach (['require', 'require-dev'] as $section) {
+                    if (is_array($decoded[$section] ?? null) && array_key_exists($package, $decoded[$section])) {
+                        return true;
+                    }
                 }
             }
+        }
 
-            // installed.json lists what is on disk as { name, version } entries.
-            $packages = is_array($document['packages'] ?? null) ? $document['packages'] : $document;
-
-            foreach ($packages as $entry) {
+        $installed = $root.'/vendor/composer/installed.json';
+        if (is_file($installed)) {
+            $decoded = json_decode((string) file_get_contents($installed), true);
+            foreach (is_array($decoded) ? ($decoded['packages'] ?? $decoded) : [] as $entry) {
                 if (is_array($entry) && ($entry['name'] ?? null) === $package) {
                     return true;
                 }
@@ -335,36 +251,5 @@ final class OnboardApplier
         }
 
         return false;
-    }
-
-    /**
-     * Combines the two halves of one planned step into one report row, keeping
-     * the worse status so a half-failed step still fails the run, and printing
-     * both notes so the table says what happened.
-     *
-     * @param  array{id: string, status: string, note: string, detail?: array<string, mixed>}  $primary
-     * @param  array{id: string, status: string, note: string, detail?: array<string, mixed>}  $secondary
-     * @return array{id: string, status: string, note: string, detail?: array<string, mixed>}
-     */
-    protected function mergeSteps(array $primary, array $secondary): array
-    {
-        $rank = ['failed' => 0, 'applied' => 1, 'dry-run' => 2, 'skipped' => 3];
-        $status = ($rank[$secondary['status']] ?? 4) < ($rank[$primary['status']] ?? 4)
-            ? $secondary['status']
-            : $primary['status'];
-
-        $result = [
-            'id' => $primary['id'],
-            'status' => $status,
-            'note' => $primary['note'].'; '.$secondary['note'],
-        ];
-
-        $detail = array_merge($primary['detail'] ?? [], $secondary['detail'] ?? []);
-
-        if ($detail !== []) {
-            $result['detail'] = $detail;
-        }
-
-        return $result;
     }
 }

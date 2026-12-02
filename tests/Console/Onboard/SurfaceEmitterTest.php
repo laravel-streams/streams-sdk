@@ -139,6 +139,29 @@ class SurfaceEmitterTest extends SdkTestCase
         $this->assertStringContainsString('Livewire::component($component);', $boot);
     }
 
+    /**
+     * The env-admin layout is standalone (no panel shell renders it), so it has
+     * to start Livewire itself. `@livewireScriptConfig` sets
+     * `window.livewireScriptConfig`, and livewire.js only auto-initialises when
+     * that global is undefined — with the config tag before `@livewireScripts`
+     * nothing ever booted, so the Sign In button did nothing.
+     */
+    public function test_the_env_admin_login_layout_starts_livewire_without_the_script_config(): void
+    {
+        (new SurfaceEmitter)->emit($this->root, false, true, true, 'env-admin', ['todos']);
+
+        $layout = $this->root.'/resources/views/layouts/admin-login.blade.php';
+
+        // file_get_contents() on a missing file warns and returns '', which
+        // would leave the absence check below vacuously true.
+        $this->assertFileExists($layout);
+
+        $html = (string) file_get_contents($layout);
+
+        $this->assertStringNotContainsString('@livewireScriptConfig', $html);
+        $this->assertStringContainsString('@livewireScripts', $html);
+    }
+
     public function test_a_panel_with_no_resource_node_registers_nothing(): void
     {
         $result = (new SurfaceEmitter)->emit($this->root, false, true, true, 'env-admin', ['todos']);

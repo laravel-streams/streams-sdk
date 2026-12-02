@@ -786,7 +786,6 @@ PHP;
             <a class="font-medium text-slate-700 underline decoration-slate-300 underline-offset-2 hover:text-slate-900 hover:decoration-slate-500" href="/">Back to todos</a>
         </p>
     </main>
-    @livewireScriptConfig
     {!! \Streams\Core\Support\Facades\Assets::collection('scripts')->tags() !!}
     @livewireScripts
 </body>

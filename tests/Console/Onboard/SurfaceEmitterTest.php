@@ -143,26 +143,26 @@ class SurfaceEmitterTest extends SdkTestCase
     }
 
     /**
-     * The env-admin layout is standalone (no panel shell renders it), so it has
-     * to start Livewire itself. `@livewireScriptConfig` sets
-     * `window.livewireScriptConfig`, and livewire.js only auto-initialises when
-     * that global is undefined — with the config tag before `@livewireScripts`
-     * nothing ever booted, so the Sign In button did nothing.
+     * The login renders through the BasicPage shell (it inherits the view from
+     * its base), so the standalone layout and Livewire view the earlier recipe
+     * seeded were dead code: an onboarded app got two files nothing rendered,
+     * and the layout's own card made the login look like nothing else in the
+     * app.
      */
-    public function test_the_env_admin_login_layout_starts_livewire_without_the_script_config(): void
+    public function test_the_env_admin_recipe_emits_no_standalone_login_layout(): void
     {
-        (new SurfaceEmitter)->emit($this->root, false, true, true, 'env-admin', ['todos']);
+        $result = (new SurfaceEmitter)->emit($this->root, false, true, true, 'env-admin', ['todos']);
 
-        $layout = $this->root.'/resources/views/layouts/admin-login.blade.php';
+        $dead = [
+            $this->root.'/resources/views/layouts/admin-login.blade.php',
+            $this->root.'/resources/views/livewire/admin/login.blade.php',
+        ];
 
-        // file_get_contents() on a missing file warns and returns '', which
-        // would leave the absence check below vacuously true.
-        $this->assertFileExists($layout);
-
-        $html = (string) file_get_contents($layout);
-
-        $this->assertStringNotContainsString('@livewireScriptConfig', $html);
-        $this->assertStringContainsString('@livewireScripts', $html);
+        foreach ($dead as $path) {
+            $this->assertFileDoesNotExist($path);
+            $this->assertNotContains($path, $result['files']);
+            $this->assertNotContains($path, $result['skipped']);
+        }
     }
 
     /**
@@ -192,7 +192,7 @@ class SurfaceEmitterTest extends SdkTestCase
         $this->assertStringContainsString('use Common\HasComponents;', $php);
         $this->assertStringContainsString('abstract class BasicPage extends Page', $php);
         $this->assertStringContainsString('public ?array $data = [];', $php);
-        $this->assertStringContainsString('protected static string $view;', $php);
+        $this->assertStringContainsString("protected static string \$view = 'livewire.app.basic-page';", $php);
         $this->assertStringContainsString('public function getComponents(): array', $php);
         $this->assertStringContainsString('return [];', $php);
 
@@ -206,11 +206,16 @@ class SurfaceEmitterTest extends SdkTestCase
         $login = (string) file_get_contents($this->root.'/app/Domains/Admin/Panel/Pages/Login.php');
         $this->assertStringContainsString('class Login extends BasicPage', $login);
         $this->assertStringContainsString('public function getComponents(): array', $login);
+        // It renders the base page's shell rather than a view of its own.
+        $this->assertStringNotContainsString('$view', $login);
+        $this->assertStringNotContainsString('livewire.admin.login', $login);
     }
 
     /**
      * The shell the Page base renders for a BasicPage: the panel's page
-     * component with centered content, rendering the page's own components.
+     * component with the page's own components centered in it. A component is
+     * either a Livewire class name (registered by the provider) or a built
+     * component, so the shell renders each half its own way.
      */
     public function test_the_env_admin_recipe_emits_the_basic_page_shell(): void
     {
@@ -223,10 +228,19 @@ class SurfaceEmitterTest extends SdkTestCase
 
         $html = (string) file_get_contents($view);
 
-        $this->assertStringContainsString('<x-ui::page>', $html);
+        $this->assertStringContainsString('<x-ui::page @class([', $html);
+        $this->assertStringContainsString('m-auto flex w-full flex-col items-center', $html);
         $this->assertStringContainsString('@foreach ($this->getComponents() as $component)', $html);
+        $this->assertStringContainsString('@if (is_string($component))', $html);
+        $this->assertStringContainsString('@livewire($component)', $html);
         $this->assertStringContainsString('{!! $component->render() !!}', $html);
         $this->assertStringContainsString('</x-ui::page>', $html);
+
+        // The reference shell is the page itself: no narrow card of its own, and
+        // no footer link the panel page does not have.
+        $this->assertStringNotContainsString('max-w-lg', $html);
+        $this->assertStringNotContainsString('rounded-xl', $html);
+        $this->assertStringNotContainsString('Back to todos', $html);
     }
 
     /**

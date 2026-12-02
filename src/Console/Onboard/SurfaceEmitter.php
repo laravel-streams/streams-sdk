@@ -8,8 +8,9 @@ use Streams\Sdk\Console\Make\Paths;
 use Streams\Sdk\Support\AppTree;
 
 /**
- * Emits the API provider, public Blade/Alpine page, panel registration,
- * and optional env-admin login. Seeded files are skipped unless $force.
+ * Emits the app provider (API route entries and panel registration), the
+ * public Blade/Alpine page, and optional env-admin login. Seeded files are
+ * skipped unless $force.
  */
 final class SurfaceEmitter
 {
@@ -39,10 +40,15 @@ final class SurfaceEmitter
         $files = [];
         $skipped = [];
 
+        // The provider registers the panel as well as the API routes, so a
+        // panel-only recipe needs it too; only the API keys belong to $api.
+        if ($panel || $api) {
+            $this->write($base.'/app/Providers/StreamsServiceProvider.php', $this->provider($base, $panel, $api, $auth), $force, $files, $skipped);
+            $this->ensureProviderListed($base, $force, $files, $skipped);
+        }
+
         if ($api) {
             $allow = $streams === [] ? 'todos,categories,tags' : implode(',', $streams);
-            $this->write($base.'/app/Providers/StreamsServiceProvider.php', $this->provider($base, $panel, $auth), $force, $files, $skipped);
-            $this->ensureProviderListed($base, $force, $files, $skipped);
             $this->ensureEnv($base, $allow, $auth, $files, $skipped);
         }
 
@@ -126,7 +132,7 @@ final class SurfaceEmitter
         return "'web'";
     }
 
-    protected function provider(string $base, bool $panel, string $auth): string
+    protected function provider(string $base, bool $panel, bool $api, string $auth): string
     {
         // ADR 0019 rule 5: a page is routed only through its resource's
         // getPages(), so the panel registers resources. Sweeping the Pages
@@ -147,7 +153,23 @@ final class SurfaceEmitter
 PHP
         : '';
 
-        $authNote = $auth === 'env-admin' ? "\n        // Panel login is the env-admin middleware on /admin." : '';
+        // The facade only exists once streams/api is installed, so an API import
+        // in a panel-only provider is a class the app cannot resolve.
+        $apiCode = $api ? <<<'PHP'
+        if (config('streams.api.enabled')) {
+            API::routeEntries();
+        }
+PHP
+        : '';
+
+        $apiImport = $api ? "use Streams\\Api\\Support\\Facades\\API;\n" : '';
+
+        $authNote = $auth === 'env-admin' ? '        // Panel login is the env-admin middleware on /admin.' : '';
+
+        $boot = implode("\n", array_values(array_filter(
+            [$apiCode, $panelCode, $authNote],
+            fn (string $code): bool => $code !== '',
+        )));
 
         return <<<PHP
 <?php
@@ -155,16 +177,12 @@ PHP
 namespace App\\Providers;
 
 use Illuminate\\Support\\ServiceProvider;
-use Streams\\Api\\Support\\Facades\\API;
-
+{$apiImport}
 class StreamsServiceProvider extends ServiceProvider
 {
     public function boot(): void
     {
-        if (config('streams.api.enabled')) {
-            API::routeEntries();
-        }
-{$panelCode}{$authNote}
+{$boot}
     }
 }
 

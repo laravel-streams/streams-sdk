@@ -111,10 +111,17 @@ class DomainScaffoldTest extends SdkTestCase
         ]);
 
         $results = (new OnboardApplier)->apply($recipe, $this->root, true);
-        $ui = collect($results)->firstWhere('id', 'require-streams-ui');
+        // The Composer install reports under require-streams-ui and the Panel PHP
+        // under manage-ui-{Domain}, so an install failure and a build failure
+        // are not printed as one step.
+        $ui = collect($results)->firstWhere('id', 'manage-ui-Todos');
+        $require = collect($results)->firstWhere('id', 'require-streams-ui');
 
         $this->assertNotNull($ui);
         $this->assertSame('applied', $ui['status'], $ui['note'] ?? '');
+        $this->assertNotNull($require);
+        $this->assertStringNotContainsString('Generator not implemented yet', (string) $require['note']);
+        $this->assertStringContainsString('composer require streams/ui:1.0.x-dev', (string) $require['note']);
 
         $panelRoot = $this->root.'/app/Domains/Todos/Panel';
         $written = [];

@@ -127,6 +127,97 @@ class SurfaceEmitterTest extends SdkTestCase
     }
 
     /**
+     * The panel registration lives in the same provider as the API route
+     * entries, so a panel-only recipe (api: false) has to get the file written
+     * as well — and written without the API half, because a panel-only app has
+     * no streams/api install for `Streams\Api\Support\Facades\API` to resolve.
+     * API keys stay with the API surface.
+     */
+    public function test_a_panel_only_recipe_emits_a_provider_without_the_api_facade(): void
+    {
+        (new DomainScaffold)->emit('Todos', $this->root, force: true);
+        (new ManageUiEmitter)->emit('Todos', $this->root);
+        $this->scaffoldLaravelAppFiles();
+
+        $result = (new SurfaceEmitter)->emit($this->root, false, false, true, 'none', ['todos']);
+
+        $provider = $this->root.'/app/Providers/StreamsServiceProvider.php';
+
+        $this->assertContains($provider, $result['files']);
+        $this->assertEmittedPhpParses($result['files']);
+
+        $php = (string) file_get_contents($provider);
+
+        $this->assertStringContainsString('\\Streams\\Ui\\Support\\Facades\\UI::panel(', $php);
+        $this->assertStringContainsString("->path('admin')", $php);
+        $this->assertStringContainsString(
+            '\App\Domains\Todos\Panel\Resources\TodosPanelResource::class,',
+            $php,
+        );
+        $this->assertStringNotContainsString('use Streams\Api\Support\Facades\API;', $php);
+        $this->assertStringNotContainsString('API::routeEntries()', $php);
+
+        $this->assertStringContainsString(
+            'App\Providers\StreamsServiceProvider::class,',
+            (string) file_get_contents($this->root.'/bootstrap/providers.php'),
+        );
+
+        $this->assertStringNotContainsString('STREAMS_API_ENABLED', (string) file_get_contents($this->root.'/.env.example'));
+        $this->assertNotContains($this->root.'/.env.example', $result['files']);
+    }
+
+    public function test_an_api_only_recipe_emits_the_api_entries_without_the_panel(): void
+    {
+        $result = (new SurfaceEmitter)->emit($this->root, false, true, false, 'none', ['todos']);
+
+        $this->assertEmittedPhpParses($result['files']);
+
+        $php = (string) file_get_contents($this->root.'/app/Providers/StreamsServiceProvider.php');
+
+        $this->assertStringContainsString('use Streams\Api\Support\Facades\API;', $php);
+        $this->assertStringContainsString('API::routeEntries()', $php);
+        $this->assertStringNotContainsString('Streams\Ui\Support\Facades\UI', $php);
+        $this->assertStringNotContainsString('UI::panel(', $php);
+    }
+
+    public function test_a_panel_and_api_recipe_emits_both_blocks_and_the_api_env_keys(): void
+    {
+        $this->scaffoldLaravelAppFiles();
+
+        $result = (new SurfaceEmitter)->emit($this->root, false, true, true, 'none', ['todos']);
+
+        $this->assertEmittedPhpParses($result['files']);
+
+        $php = (string) file_get_contents($this->root.'/app/Providers/StreamsServiceProvider.php');
+
+        $this->assertStringContainsString('use Streams\Api\Support\Facades\API;', $php);
+        $this->assertStringContainsString('API::routeEntries()', $php);
+        $this->assertStringContainsString('\\Streams\\Ui\\Support\\Facades\\UI::panel(', $php);
+
+        $this->assertStringContainsString('STREAMS_API_ENABLED', (string) file_get_contents($this->root.'/.env.example'));
+        $this->assertContains($this->root.'/.env.example', $result['files']);
+    }
+
+    /**
+     * The two files ensureProviderListed() and ensureEnv() edit have to exist
+     * for that wiring to run, so a recipe that only has the panel still needs
+     * them present to prove the env keys were left alone.
+     */
+    protected function scaffoldLaravelAppFiles(): void
+    {
+        mkdir($this->root.'/bootstrap', 0777, true);
+        file_put_contents($this->root.'/bootstrap/providers.php', <<<'PHP'
+<?php
+
+return [
+    App\Providers\AppServiceProvider::class,
+];
+PHP);
+
+        file_put_contents($this->root.'/.env.example', "APP_NAME=Todos\n");
+    }
+
+    /**
      * The symptom this guards is a 500 on every panel page, which reads as a
      * backend bug: an import of a name the installed bundle does not export
      * fails the frontend build, and the panel layout @vite()s that build.

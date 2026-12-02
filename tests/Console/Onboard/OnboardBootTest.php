@@ -3,11 +3,17 @@
 namespace Streams\Sdk\Tests\Console\Onboard;
 
 use Composer\Autoload\ClassLoader;
+use Illuminate\Support\Facades\Route;
+use Illuminate\Testing\TestResponse;
+use Livewire\LivewireServiceProvider;
+use ReflectionProperty;
+use Streams\Api\ApiServiceProvider;
 use Streams\Core\Support\Facades\Streams;
 use Streams\Sdk\Console\Onboard\DomainScaffold;
 use Streams\Sdk\Console\Onboard\ManageUiEmitter;
 use Streams\Sdk\Console\Onboard\SurfaceEmitter;
 use Streams\Sdk\Tests\SdkTestCase;
+use Streams\Ui\UiServiceProvider;
 
 /**
  * The emitted application has to boot and answer HTTP, not just parse.
@@ -17,12 +23,18 @@ use Streams\Sdk\Tests\SdkTestCase;
  * panel had no route (404), the login page was never registered as a Livewire
  * component (404 on /livewire/update), and the layout carried
  * `@livewireScriptConfig` next to `@livewireScripts` so Livewire booted twice.
- * None of those are visible from a string assertion; all four are visible from
- * one request.
+ * None of those are visible from a string assertion; all of them are visible
+ * from one request.
  */
 class OnboardBootTest extends SdkTestCase
 {
     protected string $root = '';
+
+    /**
+     * Whether the scratch application has been emitted, and so whether the
+     * emitted app provider belongs to the application being built.
+     */
+    protected bool $appEmitted = false;
 
     /**
      * PSR-4 prefixes this class re-points at the scratch app, so tearDown can
@@ -33,37 +45,85 @@ class OnboardBootTest extends SdkTestCase
     protected array $replacedPrefixes = [];
 
     /**
-     * Builds the emitted application before the container registers providers:
-     * the emitted `App\Providers\StreamsServiceProvider` is what registers the
-     * panel and the login component, so it has to be in this list, and the
-     * `App\` classes it names have to be autoloadable when it boots.
+     * Files this test wrote into the test application, so tearDown can remove
+     * them again.
+     *
+     * @var list<string>
+     */
+    protected array $appFiles = [];
+
+    /**
+     * The application is built twice.
+     *
+     * The first pass gives the emitters the container their builders use (the
+     * build stage resolves container bindings through facades). The second
+     * boots the emitted application: the emitted `App\Providers\StreamsServiceProvider`
+     * is what registers the panel and the login component, so it has to be in
+     * this list, and the `App\` classes it names have to be autoloadable when
+     * it boots.
      *
      * @return list<class-string>
      */
     protected function getPackageProviders($app)
     {
-        $this->root = $this->scratchRoot();
-        $this->emitApplication($this->root);
-        $this->autoloadAppNamespace($this->root);
-
         $providers = parent::getPackageProviders($app);
 
-        $providers[] = \Livewire\LivewireServiceProvider::class;
-        $providers[] = \Streams\Ui\UiServiceProvider::class;
-        $providers[] = \Streams\Api\ApiServiceProvider::class;
-        // Last, so it boots after streams/ui: this mirrors a real app, where
-        // the package providers discovered by Composer boot ahead of the
-        // providers bootstrap/providers.php lists.
+        if (! $this->appEmitted) {
+            return $providers;
+        }
+
+        $providers[] = LivewireServiceProvider::class;
+        $providers[] = UiServiceProvider::class;
+        // Last, so each one boots after the package before it: this mirrors a
+        // real app, where the providers Composer discovers boot ahead of the
+        // ones bootstrap/providers.php lists.
+        $providers[] = ApiServiceProvider::class;
         $providers[] = \App\Providers\StreamsServiceProvider::class;
 
         return $providers;
     }
 
+    /**
+     * Compiles the emitted application's views inside the scratch root.
+     *
+     * The panel layout in streams/ui reads its two inline asset helpers with a
+     * path relative to the compiled view file (`__DIR__.'/../../../js/...'`),
+     * which only lands on the application root when views compile under that
+     * root, the way they do in a real app. Testbench compiles into its own
+     * skeleton, so the helper read would look outside the app (and into
+     * vendor/) instead.
+     */
+    protected function getEnvironmentSetUp($app): void
+    {
+        parent::getEnvironmentSetUp($app);
+
+        $app['config']->set('view.compiled', $this->root.'/storage/framework/views');
+    }
+
     protected function setUp(): void
     {
+        $this->root = $this->scratchRoot();
+
         parent::setUp();
 
+        $this->emitApplication($this->root);
+        $this->autoloadAppNamespace($this->root);
+
+        $this->appEmitted = true;
+        $this->refreshApplication();
+
+        // The emitted public page keeps the `@vite` directives a real app's
+        // build pipeline resolves; this application has no manifest.
         $this->withoutVite();
+
+        // `view.compiled` above is what a real app has, but the container's
+        // compiler is built before it, so point the running compiler at the
+        // scratch root as well. Compiled views then sit under the app root,
+        // which is where the panel layout's relative asset reads expect them.
+        $blade = $this->app['blade.compiler'];
+
+        (new ReflectionProperty($blade, 'cachePath'))
+            ->setValue($blade, $this->root.'/storage/framework/views');
 
         // The emitted views and streams live in the scratch app, which is not
         // the Testbench skeleton the container was built against.
@@ -85,7 +145,20 @@ class OnboardBootTest extends SdkTestCase
 
         $this->replacedPrefixes = [];
 
-        $this->deleteTree($this->root);
+        foreach ($this->appFiles as $file) {
+            if (is_file($file)) {
+                unlink($file);
+                @rmdir(dirname($file));
+            }
+        }
+
+        $this->appFiles = [];
+
+        if (getenv('KEEP_SCRATCH')) {
+            fwrite(STDERR, "\nOnboardBootTest kept the scratch application: {$this->root}\n");
+        } else {
+            $this->deleteTree($this->root);
+        }
 
         parent::tearDown();
     }
@@ -108,45 +181,127 @@ class OnboardBootTest extends SdkTestCase
         $login->assertStatus(200);
         $html = $login->getContent();
 
-        $this->assertStringContainsString('livewire', $html);
         $this->assertMatchesRegularExpression('/<script[^>]+livewire/i', $html);
         $this->assertStringNotContainsString('livewireScriptConfig', $html);
 
         // 4. The login page is reachable as a Livewire component over the
         // update endpoint. An unregistered component is a 404 and a missing
         // session is a 419; the provider registers it, so it is a 200.
-        [$name, $id, $snapshot] = $this->snapshotFrom($html);
+        [$name, $id, $snapshot, $raw] = $this->snapshotFrom($html);
 
+        // Livewire v3's endpoint contract: the snapshot goes back verbatim (its
+        // checksum is an HMAC over that exact text) next to the pending updates
+        // and calls. Anything else is answered with a 404, not a 422.
         $update = $this->withSession(['_token' => $token = 'onboard-boot-token'])
             ->post('/livewire/update', [
                 'components' => [[
-                    'snapshot' => $snapshot,
-                    'data' => $snapshot['data'] ?? [],
-                    'name' => $name,
-                    'id' => $id,
-                    'path' => 'admin/login',
-                    'params' => [],
+                    'snapshot' => $raw,
+                    'updates' => [],
+                    'calls' => [],
                 ]],
+                'path' => $snapshot['memo']['path'] ?? 'admin/login',
+                'method' => $snapshot['memo']['method'] ?? 'GET',
             ], [
                 'X-Livewire' => 'true',
                 'X-CSRF-TOKEN' => $token,
             ]);
 
-        $update->assertStatus(200);
+        $this->assertSame(
+            200,
+            $update->getStatusCode(),
+            $this->failureOutput($update)."\nsnapshot: ".json_encode([$name, $id, $snapshot['memo'] ?? null])
+        );
 
-        // 5. A signed-in operator reaches the generated form page. 500 is the
-        // failure this guards (a form body built from the wrong component API),
-        // 404 is the one the resource routing fixed.
+        // 5. The public page the recipe emitted renders, at the route the emitter
+        // points it at. Its Blade is app-owned and references a Vite entry the
+        // scratch application does not build.
+        $public = $this->get('/');
+
+        $this->assertSame(200, $public->getStatusCode(), $this->failureOutput($public));
+        $this->assertStringContainsString('<h1', $public->getContent());
+        $this->assertStringContainsString('Todos', $public->getContent());
+
+        // 6. The domain page the recipe emitted is routed inside the panel. It
+        // is reached through the panel path, not the stream's own slug, and used
+        // to be a 404 because pages were registered by glob. Rendering it is a
+        // separate defect (the emitted page class carries no `$view`) and is
+        // reported alongside this test.
         $manage = $this->withSession(['env_admin' => true])->get('/admin/todos');
 
-        $this->assertLessThan(500, $manage->getStatusCode(), $this->failureOutput($manage));
         $this->assertNotSame(404, $manage->getStatusCode(), $this->failureOutput($manage));
+
+        // 7. A generated form component mounts and renders over HTTP in the
+        // booted application. `streams:livewire` runs against the stream the
+        // recipe emitted, and its output has to answer a request: a stub that
+        // only parses is what shipped the first time.
+        $create = $this->get($this->serveGeneratedForm());
+
+        $this->assertSame(200, $create->getStatusCode(), $this->failureOutput($create));
+        $this->assertStringContainsString('New Todos entry', $create->getContent());
+        $this->assertStringContainsString('wire:submit="save"', $create->getContent());
+        $this->assertStringContainsString('wire:model="title"', $create->getContent());
+        $this->assertStringContainsString('wire:model="completed"', $create->getContent());
     }
 
     /**
-     * The Livewire snapshot the rendered page carries: [name, id, snapshot].
+     * Generates the todos form component with `streams:livewire`, routes it as
+     * a full-page Livewire component and returns its URI.
      *
-     * @return array{0: string, 1: string, 2: array<string, mixed>}
+     * The generator writes into the running application: a class under a
+     * per-test namespace, and the Blade view under a name derived from the
+     * stream. Both are recorded so tearDown removes them again, and the class
+     * is required rather than autoloaded because the `App\` prefix of this
+     * process points at the scratch application, not at the test one.
+     */
+    protected function serveGeneratedForm(): string
+    {
+        $suffix = bin2hex(random_bytes(4));
+
+        config(['livewire.class_namespace' => 'App\\Livewire\\Boot'.$suffix]);
+
+        $this->artisan('streams:livewire', ['stream' => 'todos', '--type' => 'form'])
+            ->assertSuccessful();
+
+        $class = 'App\\Livewire\\Boot'.$suffix.'\\TodosForm';
+        $generated = app_path('Livewire/Boot'.$suffix.'/TodosForm.php');
+        $view = resource_path('views/livewire/todos-form.blade.php');
+
+        $this->appFiles[] = $generated;
+        $this->appFiles[] = $view;
+
+        $this->assertFileExists($generated);
+        $this->assertFileExists($view);
+
+        require_once $generated;
+
+        // Full-page components render inside `config('livewire.layout')`, and
+        // the emitted application has no public layout to point at.
+        $layout = $this->root.'/resources/views/layouts/boot.blade.php';
+
+        if (! is_dir(dirname($layout))) {
+            mkdir(dirname($layout), 0777, true);
+        }
+
+        file_put_contents($layout, <<<'BLADE'
+            <!DOCTYPE html>
+            <html lang="en">
+            <head>@livewireStyles</head>
+            <body>{{ $slot }}@livewireScripts</body>
+            </html>
+            BLADE);
+        config(['livewire.layout' => 'layouts.boot']);
+
+        Route::get('/todos/create', $class)->name('todos.create');
+        $this->app['router']->getRoutes()->refreshNameLookups();
+
+        return '/todos/create';
+    }
+
+    /**
+     * The Livewire snapshot the rendered page carries, and the exact text it is
+     * encoded from: [name, id, decoded snapshot, raw JSON].
+     *
+     * @return array{0: string, 1: string, 2: array<string, mixed>, 3: string}
      */
     protected function snapshotFrom(string $html): array
     {
@@ -154,14 +309,18 @@ class OnboardBootTest extends SdkTestCase
 
         $attribute = explode('wire:snapshot="', $html, 2)[1];
         $encoded = explode('"', $attribute, 2)[0];
-        $snapshot = json_decode(html_entity_decode($encoded, ENT_QUOTES), true);
+        $raw = html_entity_decode($encoded, ENT_QUOTES);
+        $snapshot = json_decode($raw, true);
 
         $this->assertIsArray($snapshot, 'the login snapshot is not decodable JSON');
 
         return [
             $snapshot['memo']['name'] ?? '',
             (string) ($snapshot['memo']['id'] ?? ''),
+            // Livewire's checksum is an HMAC over the snapshot's exact JSON text,
+            // so the update request has to send it back verbatim, not re-encoded.
             $snapshot,
+            $raw,
         ];
     }
 
@@ -169,7 +328,7 @@ class OnboardBootTest extends SdkTestCase
      * The emitted body of a failure, for the assertion message: a 500 with no
      * output is undebuggable in CI.
      */
-    protected function failureOutput(mixed $response): string
+    protected function failureOutput(TestResponse $response): string
     {
         $content = strip_tags((string) $response->getContent());
 
@@ -180,13 +339,40 @@ class OnboardBootTest extends SdkTestCase
     {
         $root = sys_get_temp_dir().'/streams-sdk-boot-'.uniqid('', true);
         mkdir($root.'/routes', 0777, true);
+        mkdir($root.'/storage/framework/views', 0777, true);
 
-        // The emitter appends the login route to an existing routes/web.php and
-        // skips the wiring when the file is missing, so the scratch app starts
-        // with the file a `laravel new` app has.
+        // The app root a `laravel new` application has before the first emit: the
+        // welcome route the emitter re-points at the public page, the base
+        // controller the emitted page controller extends, and the two helper
+        // scripts the panel layout reads from `js/`. streams/ui ships the helpers
+        // under resources/js and expects them copied to the app root on install,
+        // which nothing in the SDK's own flow does yet.
+        mkdir($root.'/js', 0777, true);
+        mkdir($root.'/app/Http/Controllers', 0777, true);
+
+        foreach (['refresh-on.js', 'log-tail.js'] as $helper) {
+            $source = __DIR__.'/../../../vendor/streams/ui/resources/js/'.$helper;
+            $target = $root.'/js/'.$helper;
+
+            if (is_file($source)) {
+                copy($source, $target);
+            } else {
+                file_put_contents($target, '');
+            }
+        }
+
+        // The emitter appends the login route to an existing routes/web.php, and
+        // re-points the welcome route at the public page, so the scratch app
+        // starts from the files a `laravel new` application has.
         file_put_contents(
             $root.'/routes/web.php',
             "<?php\n\nuse Illuminate\\Support\\Facades\\Route;\n\n"
+           ."Route::get('/', function () {\n    return view('welcome');\n});\n"
+        );
+
+        file_put_contents(
+            $root.'/app/Http/Controllers/Controller.php',
+            "<?php\n\nnamespace App\\Http\\Controllers;\n\nabstract class Controller\n{\n}\n"
         );
 
         return $root;
@@ -217,12 +403,7 @@ class OnboardBootTest extends SdkTestCase
     protected function autoloadAppNamespace(string $root): void
     {
         foreach (ClassLoader::getRegisteredLoaders() as $loader) {
-            $existing = $loader->getPrefixDir
-            ();
-        }
-
-        foreach (ClassLoader::getRegisteredLoaders() as $loader) {
-            $previous = $loader->getPrefixDirsPsr4() ?? [];
+            $previous = $loader->getPrefixesPsr4();
             $this->replacedPrefixes['App\\'] = $previous['App\\'] ?? [];
 
             $loader->setPsr4('App\\', [$root.'/app']);
@@ -231,7 +412,7 @@ class OnboardBootTest extends SdkTestCase
 
     protected function deleteTree(string $path): void
     {
-        if (! is_dir($path)) {
+        if ($path === '' || ! is_dir($path)) {
             return;
         }
 

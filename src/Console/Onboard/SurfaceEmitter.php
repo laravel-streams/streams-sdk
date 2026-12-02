@@ -8,8 +8,9 @@ use Streams\Sdk\Console\Make\Paths;
 use Streams\Sdk\Support\AppTree;
 
 /**
- * Emits the API provider, public Blade/Alpine page, panel registration,
- * and optional env-admin login. Seeded files are skipped unless $force.
+ * Emits the app provider (API route entries and panel registration), the
+ * public Blade/Alpine page, and optional env-admin login. Seeded files are
+ * skipped unless $force.
  */
 final class SurfaceEmitter
 {

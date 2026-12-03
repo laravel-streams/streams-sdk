@@ -12,6 +12,8 @@ use Illuminate\Support\Facades\Route;
 use Illuminate\Testing\TestResponse;
 use Livewire\LivewireServiceProvider;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use ReflectionProperty;
 use Streams\Api\ApiServiceProvider;
 use Streams\Core\Support\Facades\Streams;
@@ -262,7 +264,16 @@ class OnboardBootTest extends SdkTestCase
         parent::tearDown();
     }
 
+    /**
+     * Each recipe emits its own `App\Domains\Admin\Panel\Pages\Login`, and the
+     * two bodies differ: only the frontend recipe gives the page a backLink. A
+     * PHP process keeps the first class it loads, so the case that ran second
+     * would render the other recipe's page, and its own emitted file would
+     * never be read. Each case therefore gets its own process.
+     */
     #[DataProvider('recipes')]
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
     public function test_the_applied_app_boots_and_serves_the_panel_over_http(OnboardRecipe $recipe): void
     {
         $this->recipe = $recipe;

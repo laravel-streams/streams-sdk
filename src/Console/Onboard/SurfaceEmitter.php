@@ -75,9 +75,9 @@ final class SurfaceEmitter
 
         if ($panel && $auth === 'env-admin') {
             $this->write($base.'/app/Livewire/BasicPage.php', $this->basicPage(), $force, $files, $skipped);
-            $this->write($base.'/resources/views/livewire/app/basic-page.blade.php', $this->basicPageView($frontend), $force, $files, $skipped);
+            $this->write($base.'/resources/views/livewire/app/basic-page.blade.php', $this->basicPageView(), $force, $files, $skipped);
             $this->write($base.'/app/Domains/Admin/Panel/Forms/LoginForm.php', $this->loginForm(), $force, $files, $skipped);
-            $this->write($base.'/app/Domains/Admin/Panel/Pages/Login.php', $this->loginPage(), $force, $files, $skipped);
+            $this->write($base.'/app/Domains/Admin/Panel/Pages/Login.php', $this->loginPage($frontend), $force, $files, $skipped);
             $this->write($base.'/app/Http/Middleware/EnsureEnvAdmin.php', $this->middleware(), $force, $files, $skipped);
             $this->ensureAdminRoutes($base, $files, $skipped);
             $this->seedEnvState($base, $files, $skipped);
@@ -557,6 +557,14 @@ abstract class BasicPage extends Page
     protected ?string $heading = null;
 
     /**
+     * Optional link drawn under the page's components. A page sets it when it
+     * has somewhere back to: the login points at the public todos page the
+     * frontend half of the recipe emitted. Pages that leave it null render no
+     * anchor, so the shared shell stays the same file for every recipe.
+     */
+    protected ?array $backLink = null;
+
+    /**
      * Pages override this to render their forms, tables and actions.
      */
     public function getComponents(): array
@@ -567,6 +575,11 @@ abstract class BasicPage extends Page
     public function getHeading(): ?string
     {
         return $this->heading;
+    }
+
+    public function getBackLink(): ?array
+    {
+        return $this->backLink;
     }
 }
 
@@ -580,23 +593,15 @@ PHP;
      * A page's components are either Livewire class names or built components,
      * so the shell renders each half its own way.
      *
-     * The link back to the todos page belongs to the frontend surface, so it is
-     * the recipe that decides it and not the shared shell: with a panel-only
-     * recipe `$frontend` is false, `/` is the framework's welcome page, and an
-     * anchor there on every standalone page would promise a todos page that was
-     * never emitted. It is chosen here, at build time, because the emitted app
-     * has nothing to ask at render time — no frontend, no todos route.
+     * The same file is emitted for every recipe. A page that has a way back
+     * sets the `backLink` the base class exposes, and the shell draws it under
+     * the components only when the page did; the login does that for the todos
+     * page the frontend half of the recipe emitted, and a panel-only recipe has
+     * no page that sets one.
      */
-    protected function basicPageView(bool $hasPublicTodos): string
+    protected function basicPageView(): string
     {
-        $backToTodos = $hasPublicTodos
-            ? '            <a href="/" class="mt-6 text-sm text-slate-600 underline dark:text-slate-400">Back to todos</a>'."\n"
-            : '';
-
-        return str_replace(
-            '__BACK_TO_TODOS__',
-            $backToTodos,
-            <<<'HTML'
+        return <<<'HTML'
 <x-ui::page @class(['relative flex min-h-screen w-full overflow-hidden'])>
     <div class="relative z-10 flex min-h-screen w-full flex-col p-8">
         <div class="m-auto flex w-full flex-col items-center">
@@ -613,11 +618,13 @@ PHP;
                     {!! $component->render() !!}
                 @endif
             @endforeach
-__BACK_TO_TODOS__        </div>
+            @if ($link = $this->getBackLink())
+                <a href="{{ $link['href'] }}" class="mt-6 text-sm text-slate-600 underline dark:text-slate-400">{{ $link['label'] }}</a>
+            @endif
+        </div>
     </div>
 </x-ui::page>
-HTML
-        );
+HTML;
     }
 
     protected function loginForm(): string
@@ -740,8 +747,18 @@ class LoginForm extends Form
 PHP;
     }
 
-    protected function loginPage(): string
+    /**
+     * The login is the page that has a way back, and only when the recipe
+     * emitted the public todos page for the frontend half: with a panel-only
+     * recipe `/` is the framework's welcome page, so the class carries no
+     * backLink at all and inherits the null the shared base declares.
+     */
+    protected function loginPage(bool $frontend): string
     {
+        $backLink = $frontend
+            ? "    protected ?array \$backLink = ['href' => '/', 'label' => 'Back to todos'];\n\n"
+            : '';
+
         return <<<'PHP'
 <?php
 
@@ -756,6 +773,9 @@ class Login extends BasicPage
 
     protected string|\Closure|null $description = 'Sign in to the Streams admin panel.';
 
+PHP
+            .$backLink
+            . <<<'PHP'
     public function boot(): void
     {
         LoginForm::register($this);

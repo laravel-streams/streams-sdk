@@ -304,10 +304,24 @@ class SurfaceEmitterTest extends SdkTestCase
             'The heading block is drawn above the component loop.'
         );
 
-        // The link back to the public todos page belongs to the frontend
-        // surface, and this recipe has none: `/` is the welcome page here, so
-        // the shared shell emits no anchor for it.
+        // The link back to the todos page is the Login page's own now: the
+        // shared shell only asks the page for one, so it carries no anchor text
+        // whatever the recipe.
         $this->assertStringNotContainsString('Back to todos', $html);
+        $this->assertStringNotContainsString('todos', $html);
+        $this->assertStringContainsString('@if ($link = $this->getBackLink())', $html);
+        $this->assertLessThan(
+            strpos($html, '@if ($link = $this->getBackLink())'),
+            strpos($html, '@endforeach'),
+            'the back link is not drawn after the component loop.'
+        );
+
+        // The base the shell asks is the one that declares the property.
+        $page = (string) file_get_contents($this->root.'/app/Livewire/BasicPage.php');
+
+        $this->assertStringContainsString('protected ?array $backLink = null;', $page);
+        $this->assertStringContainsString('public function getBackLink(): ?array', $page);
+        $this->assertStringNotContainsString('Back to todos', $page);
 
         // The reference shell is the page itself: no narrow card of its own,
         // and no second layout around the page component.
@@ -317,32 +331,62 @@ class SurfaceEmitterTest extends SdkTestCase
     }
 
     /**
-     * The other half of the same shell: a recipe that did emit the public todos
-     * page keeps the link the signed-out page reaches it through. The flag is
-     * the only difference between this and the panel-only case above.
+     * The other half: the recipe that did emit the public todos page puts the
+     * link on the Login page that reaches it, and not in the shell every recipe
+     * shares. The frontend flag is the only difference from the panel-only case
+     * below.
      */
-    public function test_the_basic_page_shell_links_back_to_todos_for_a_recipe_with_a_frontend(): void
+    public function test_the_login_page_carries_the_back_link_for_a_recipe_with_a_frontend(): void
     {
         $result = (new SurfaceEmitter)->emit($this->root, true, true, true, 'env-admin', ['todos']);
 
         $view = $this->root.'/resources/views/livewire/app/basic-page.blade.php';
+        $login = $this->root.'/app/Domains/Admin/Panel/Pages/Login.php';
 
-        $this->assertContains($view, $result['files']);
-        $this->assertFileExists($view);
+        $this->assertEmittedPhpParses($result['files']);
 
+        $this->assertContains($login, $result['files']);
+        $this->assertFileExists($login);
+
+        $page = (string) file_get_contents($login);
+
+        $this->assertStringContainsString('Back to todos', $page);
+        $this->assertStringContainsString(
+            "protected ?array \$backLink = ['href' => '/', 'label' => 'Back to todos'];",
+            $page
+        );
+
+        // The shared shell is the same file either way: it asks the page for a
+        // link and so names no page of its own.
         $html = (string) file_get_contents($view);
 
-        $this->assertStringContainsString('<a href="/"', $html);
-        $this->assertStringContainsString('Back to todos', $html);
-        // The link still sits under the component loop, and the shell around it
-        // is the one the panel-only recipe emits.
-        $this->assertLessThan(
-            strpos($html, 'Back to todos'),
-            strpos($html, '@endforeach'),
-            'the link back to the todos page is not drawn under the component loop'
-        );
-        $this->assertStringContainsString('@foreach ($this->getComponents() as $component)', $html);
-        $this->assertStringNotContainsString('__BACK_TO_TODOS__', $html);
+        $this->assertStringNotContainsString('todos', $html);
+        $this->assertStringContainsString('@if ($link = $this->getBackLink())', $html);
+    }
+
+    /**
+     * A panel-only recipe emitted no public todos page, so its login points
+     * nowhere: the class carries no backLink and inherits the null the base
+     * declares, which leaves the shared shell drawing no anchor.
+     */
+    public function test_the_login_page_carries_no_back_link_for_a_panel_only_recipe(): void
+    {
+        $result = (new SurfaceEmitter)->emit($this->root, false, true, true, 'env-admin', ['todos']);
+
+        $login = $this->root.'/app/Domains/Admin/Panel/Pages/Login.php';
+
+        $this->assertEmittedPhpParses($result['files']);
+        $this->assertContains($login, $result['files']);
+        $this->assertFileExists($login);
+
+        $page = (string) file_get_contents($login);
+
+        $this->assertStringNotContainsString('Back to todos', $page);
+        $this->assertStringNotContainsString('$backLink', $page);
+
+        $html = (string) file_get_contents($this->root.'/resources/views/livewire/app/basic-page.blade.php');
+
+        $this->assertStringNotContainsString('todos', $html);
     }
 
     /**

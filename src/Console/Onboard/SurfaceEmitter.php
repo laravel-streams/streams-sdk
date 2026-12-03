@@ -25,14 +25,22 @@ final class SurfaceEmitter
     ];
 
     /**
+     * Set by emit() from --dry-run. Every write in this class goes through
+     * put(), so one flag keeps the emit read-only: paths are still listed in
+     * `files`, but nothing is created or edited on disk.
+     */
+    protected bool $dryRun = false;
+
+    /**
      * @param  list<string>  $streams
      * @return array{files: list<string>, skipped: list<string>}
      */
-    public function emit(string $base, bool $frontend, bool $api, bool $panel, string $auth, array $streams, bool $force = false): array
+    public function emit(string $base, bool $frontend, bool $api, bool $panel, string $auth, array $streams, bool $force = false, bool $dryRun = false): array
     {
         $base = rtrim($base, '/');
         $files = [];
         $skipped = [];
+        $this->dryRun = $dryRun;
 
         // The login page is a standalone Livewire component: no panel resource
         // declares it in getPages(), so the provider registers it itself.
@@ -90,13 +98,7 @@ final class SurfaceEmitter
             return;
         }
 
-        $dir = dirname($path);
-        if (! is_dir($dir)) {
-            mkdir($dir, 0777, true);
-        }
-
-        file_put_contents($path, $contents);
-        $files[] = $path;
+        $this->put($path, $contents, $files);
     }
 
     /**
@@ -109,6 +111,24 @@ final class SurfaceEmitter
     {
         if (is_file($path)) {
             $skipped[] = $path;
+
+            return;
+        }
+
+        $this->put($path, $contents, $files);
+    }
+
+    /**
+     * The one place this class touches the filesystem: creates the parent
+     * directory, writes the file, and lists the path. Under --dry-run it only
+     * lists the path, which is what makes the plan readable without an install.
+     *
+     * @param  list<string>  $files
+     */
+    protected function put(string $path, string $contents, array &$files): void
+    {
+        if ($this->dryRun) {
+            $files[] = $path;
 
             return;
         }
@@ -277,8 +297,7 @@ PHP;
                 $contents
             );
         }
-        file_put_contents($path, $contents);
-        $files[] = $path;
+        $this->put($path, $contents, $files);
     }
 
     /**
@@ -299,16 +318,14 @@ PHP;
         }
 
         if (! str_contains($contents, 'STREAMS_API_ENABLED')) {
-            file_put_contents($path, rtrim($contents).$extra);
-            $files[] = $path;
+            $this->put($path, rtrim($contents).$extra, $files);
         } else {
             $skipped[] = $path;
         }
 
         $env = $base.'/.env';
         if (is_file($env) && ! str_contains((string) file_get_contents($env), 'STREAMS_API_ENABLED')) {
-            file_put_contents($env, rtrim((string) file_get_contents($env)).$extra);
-            $files[] = $env;
+            $this->put($env, rtrim((string) file_get_contents($env)).$extra, $files);
         }
     }
 
@@ -425,8 +442,7 @@ JS;
             "input: ['resources/css/app.css', 'resources/js/app.js', 'resources/js/todos.js'],",
             $contents
         );
-        file_put_contents($path, $contents);
-        $files[] = $path;
+        $this->put($path, $contents, $files);
     }
 
     /**
@@ -481,8 +497,7 @@ JS;
             return;
         }
 
-        file_put_contents($package, json_encode($json, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES)."\n");
-        $files[] = $package;
+        $this->put($package, json_encode($json, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES)."\n", $files);
     }
 
     protected function pointHomeRoute(string $base, array &$files, array &$skipped): void
@@ -504,8 +519,7 @@ JS;
             "Route::get('/', \\App\\Http\\Controllers\\TodosPageController::class);",
             $contents
         );
-        file_put_contents($path, $contents);
-        $files[] = $path;
+        $this->put($path, $contents, $files);
     }
 
     /**
@@ -778,8 +792,7 @@ PHP;
 Route::get('/admin/login', \App\Domains\Admin\Panel\Pages\Login::class);
 
 PHP;
-        file_put_contents($path, $contents);
-        $files[] = $path;
+        $this->put($path, $contents, $files);
     }
 
     /**
@@ -796,7 +809,6 @@ PHP;
         }
 
         $hash = password_hash('Password123123', PASSWORD_BCRYPT);
-        file_put_contents($path, "ADMIN_EMAIL=admin@todos.test\nADMIN_PASSWORD={$hash}\n");
-        $files[] = $path;
+        $this->put($path, "ADMIN_EMAIL=admin@todos.test\nADMIN_PASSWORD={$hash}\n", $files);
     }
 }

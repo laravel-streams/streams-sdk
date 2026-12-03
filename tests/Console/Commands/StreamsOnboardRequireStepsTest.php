@@ -27,7 +27,7 @@ class StreamsOnboardRequireStepsTest extends SdkTestCase
     {
         parent::setUp();
 
-        $this->root = sys_get_temp_dir().'/streams-sdk-onboard-require-'.uniqid();
+        $this->root = $this->testTemp().'/streams-sdk-onboard-require-'.uniqid();
         File::ensureDirectoryExists($this->root.'/resources/js');
         $this->composerManifest([]);
 

@@ -25,7 +25,7 @@ class StreamsOnboardDryRunTest extends SdkTestCase
     {
         parent::setUp();
 
-        $this->root = sys_get_temp_dir().'/streams-sdk-onboard-dry-run-'.uniqid();
+        $this->root = $this->testTemp().'/streams-sdk-onboard-dry-run-'.uniqid();
         File::ensureDirectoryExists($this->root.'/resources/js');
         file_put_contents($this->root.'/composer.json', json_encode([
             'name' => 'acme/app',

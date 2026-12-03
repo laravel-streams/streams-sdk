@@ -5,20 +5,23 @@ namespace Streams\Sdk\Tests\Console\Onboard;
 use BladeUI\Heroicons\BladeHeroiconsServiceProvider;
 use BladeUI\Icons\BladeIconsServiceProvider;
 use Composer\Autoload\ClassLoader;
+use Illuminate\Process\FakeProcessResult;
+use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Process;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Testing\TestResponse;
 use Livewire\LivewireServiceProvider;
+use PHPUnit\Framework\Attributes\DataProvider;
 use ReflectionProperty;
 use Streams\Api\ApiServiceProvider;
 use Streams\Core\Support\Facades\Streams;
-use Streams\Sdk\Console\Onboard\DomainScaffold;
-use Streams\Sdk\Console\Onboard\ManageUiEmitter;
-use Streams\Sdk\Console\Onboard\SurfaceEmitter;
+use Streams\Sdk\Console\Onboard\OnboardApplier;
+use Streams\Sdk\Console\Onboard\OnboardRecipe;
 use Streams\Sdk\Tests\SdkTestCase;
 use Streams\Ui\UiServiceProvider;
 
 /**
- * The emitted application has to boot and answer HTTP, not just parse.
+ * The application a recipe applies has to boot and answer HTTP, not just parse.
  *
  * Every other onboard test reads the emitted files back as text, which is how
  * the first shipped app passed the suite and then failed in the browser: the
@@ -27,10 +30,25 @@ use Streams\Ui\UiServiceProvider;
  * `@livewireScriptConfig` next to `@livewireScripts` so Livewire booted twice.
  * None of those are visible from a string assertion; all of them are visible
  * from one request.
+ *
+ * The application is built by `OnboardApplier` — the same object `streams:onboard
+ * --apply` runs — rather than by calling the emitters by hand, so what boots here
+ * is what the command writes: domain scaffold, Composer requires, manage UI and
+ * surfaces in one pass. Composer itself is faked: a boot test that installed
+ * packages would be slow, non-deterministic and would spend the network.
  */
 class OnboardBootTest extends SdkTestCase
 {
     protected string $root = '';
+
+    protected OnboardApplier $applier;
+
+    /**
+     * The recipe under test, set by the test method before the emitted
+     * application is booted, so `getPackageProviders` can add the providers the
+     * recipe asked for.
+     */
+    protected ?OnboardRecipe $recipe = null;
 
     /**
      * Whether the scratch application has been emitted, and so whether the
@@ -47,6 +65,12 @@ class OnboardBootTest extends SdkTestCase
     protected array $replacedPrefixes = [];
 
     /**
+     * The `vendor/streams` symlink this test puts in the Testbench application
+     * skeleton, so tearDown can remove it again.
+     */
+    protected string $vendorLink = '';
+
+    /**
      * Files this test wrote into the test application, so tearDown can remove
      * them again.
      *
@@ -55,9 +79,24 @@ class OnboardBootTest extends SdkTestCase
     protected array $appFiles = [];
 
     /**
+     * Entries this test saved, by the directory their stream keeps them in,
+     * holding whatever was already there.
+     *
+     * @var array<string, list<string>>
+     */
+    protected array $entryFiles = [];
+
+    /**
+     * Directories that did not exist before an entry was saved into them.
+     *
+     * @var list<string>
+     */
+    protected array $entryDirs = [];
+
+    /**
      * The application is built twice.
      *
-     * The first pass gives the emitters the container their builders use (the
+     * The first pass gives the applier the container its builders use (the
      * build stage resolves container bindings through facades). The second
      * boots the emitted application: the emitted `App\Providers\StreamsServiceProvider`
      * is what registers the panel and the login component, so it has to be in
@@ -82,10 +121,15 @@ class OnboardBootTest extends SdkTestCase
         $providers[] = BladeIconsServiceProvider::class;
         $providers[] = BladeHeroiconsServiceProvider::class;
         $providers[] = UiServiceProvider::class;
+        // The API surface the kitchen-sink recipe asked for: a real app gets it
+        // from the `composer require streams/api` the applier ran, which is
+        // faked here, so it is registered by hand.
+        if ($this->recipe?->api) {
+            $providers[] = ApiServiceProvider::class;
+        }
         // Last, so each one boots after the package before it: this mirrors a
         // real app, where the providers Composer discovers boot ahead of the
         // ones bootstrap/providers.php lists.
-        $providers[] = ApiServiceProvider::class;
         $providers[] = \App\Providers\StreamsServiceProvider::class;
 
         return $providers;
@@ -114,7 +158,98 @@ class OnboardBootTest extends SdkTestCase
 
         parent::setUp();
 
-        $this->emitApplication($this->root);
+        // The panel renders its builder assets inline through Streams' asset
+        // manager, which reads them from `vendor/streams/...` under the base
+        // path — the way they sit in a real application. Testbench's skeleton has
+        // no vendor directory, so point it at the installed packages instead of
+        // letting the panel layout fatal on a missing file.
+        $this->linkVendor();
+
+        // Built after the application exists: the emitter the applier defaults to
+        // reads the build config through the container in its constructor.
+        $this->applier = new OnboardApplier;
+
+        // Composer is never real here: the applier's `composer require streams/ui`
+        // and `composer require streams/api` steps answer successfully out of this
+        // fake, so the boot test spends its time on the HTTP layer. Anything else
+        // that reaches for a process is reported as a failure by the arm below it.
+        Process::fake([
+            'composer require streams/ui:*' => new FakeProcessResult(
+                command: 'composer require streams/ui:'.OnboardApplier::REQUIRE_VERSION,
+                output: "./composer.json has been updated\n",
+            ),
+            'composer require streams/api:*' => new FakeProcessResult(
+                command: 'composer require streams/api:'.OnboardApplier::REQUIRE_VERSION,
+                output: "./composer.json has been updated\n",
+            ),
+            '*' => new FakeProcessResult(exitCode: 1, errorOutput: 'unexpected process call in OnboardBootTest'),
+        ]);
+    }
+
+    protected function tearDown(): void
+    {
+        foreach ($this->replacedPrefixes as $prefix => $paths) {
+            foreach (ClassLoader::getRegisteredLoaders() as $loader) {
+                $loader->setPsr4($prefix, $paths);
+            }
+        }
+
+        $this->replacedPrefixes = [];
+
+        foreach ($this->appFiles as $file) {
+            if (is_file($file)) {
+                unlink($file);
+                @rmdir(dirname($file));
+            }
+        }
+
+        $this->appFiles = [];
+        $this->removeEntries();
+        $this->recipe = null;
+
+        if ($this->vendorLink !== '') {
+            if (is_link($this->vendorLink)) {
+                unlink($this->vendorLink);
+            }
+
+            @rmdir(dirname($this->vendorLink));
+        }
+
+        $this->vendorLink = '';
+
+        if (getenv('KEEP_SCRATCH')) {
+            fwrite(STDERR, "\nOnboardBootTest kept the scratch application: {$this->root}\n");
+        } else {
+            $this->deleteTree($this->root);
+        }
+
+        parent::tearDown();
+    }
+
+    #[DataProvider('recipes')]
+    public function test_the_applied_app_boots_and_serves_the_panel_over_http(OnboardRecipe $recipe): void
+    {
+        $this->recipe = $recipe;
+
+        // One pass, the same one `streams:onboard --apply` takes. It is asserted
+        // here because a step that failed quietly still leaves a tree on disk,
+        // and the requests below would then be testing half an application.
+        $steps = $this->applier->apply($recipe, $this->root, true, false);
+
+        $failed = array_values(array_filter($steps, fn (array $step) => ($step['status'] ?? '') === 'failed'));
+        $this->assertSame([], $failed, json_encode($failed, JSON_UNESCAPED_SLASHES));
+
+        // The require steps ran through the fake, and no other process did.
+        Process::assertRan('composer require streams/ui:'.OnboardApplier::REQUIRE_VERSION);
+
+        $apiRequire = 'composer require streams/api:'.OnboardApplier::REQUIRE_VERSION;
+
+        if ($recipe->api) {
+            Process::assertRan($apiRequire);
+        } else {
+            Process::assertNotRan($apiRequire);
+        }
+
         $this->autoloadAppNamespace($this->root);
 
         $this->appEmitted = true;
@@ -141,38 +276,7 @@ class OnboardBootTest extends SdkTestCase
 
         require $this->root.'/routes/web.php';
         $this->app['router']->getRoutes()->refreshNameLookups();
-    }
 
-    protected function tearDown(): void
-    {
-        foreach ($this->replacedPrefixes as $prefix => $paths) {
-            foreach (ClassLoader::getRegisteredLoaders() as $loader) {
-                $loader->setPsr4($prefix, $paths);
-            }
-        }
-
-        $this->replacedPrefixes = [];
-
-        foreach ($this->appFiles as $file) {
-            if (is_file($file)) {
-                unlink($file);
-                @rmdir(dirname($file));
-            }
-        }
-
-        $this->appFiles = [];
-
-        if (getenv('KEEP_SCRATCH')) {
-            fwrite(STDERR, "\nOnboardBootTest kept the scratch application: {$this->root}\n");
-        } else {
-            $this->deleteTree($this->root);
-        }
-
-        parent::tearDown();
-    }
-
-    public function test_the_emitted_app_boots_and_serves_the_panel_over_http(): void
-    {
         // 1. The panel is routed, and the env-admin gate redirects a guest to
         // the login page rather than 404ing (the panel used to have no route
         // at all because pages were registered by glob).
@@ -223,91 +327,210 @@ class OnboardBootTest extends SdkTestCase
             $this->failureOutput($update)."\nsnapshot: ".json_encode([$name, $id, $snapshot['memo'] ?? null])
         );
 
-        // 5. The public page the recipe emitted renders, at the route the emitter
-        // points it at. Its Blade is app-owned and references a Vite entry the
-        // scratch application does not build.
-        $public = $this->get('/');
+        // 5. The add action's form the emit wrote has one field. A recipe rewrites
+        // that node with the stream's boolean field and the build stage renders
+        // the form class from it. This runs before the manage page is requested:
+        // rendering that page loads the class into this PHP process, and a rebuilt
+        // file is never read a second time.
+        $this->regenerateAddForm();
 
-        $this->assertSame(200, $public->getStatusCode(), $this->failureOutput($public));
-        $this->assertStringContainsString('<h1', $public->getContent());
-        $this->assertStringContainsString('Todos', $public->getContent());
+        // 6. The manage page the recipe emitted renders in full for a signed-in
+        // admin: the PanelPage shell, the table and the add action all have to
+        // resolve through the emitted resource. It used to be a 404 (pages were
+        // registered by glob) and then a 500, and `assertNotSame(404, ...)` was
+        // green for both.
+        $this->withTableEntry('todos', ['title' => 'Ship the boot test']);
 
-        // 6. The domain page the recipe emitted is routed inside the panel. It
-        // is reached through the panel path, not the stream's own slug, and used
-        // to be a 404 because pages were registered by glob. The page now renders
-        // through the BasicPage shell, and rendering it in full still fails for a
-        // reason this harness cannot satisfy: streams/core reads an addon asset
-        // path off the application base path, which here is the Testbench
-        // skeleton rather than the emitted root. Reported alongside this test.
         $manage = $this->withSession(['env_admin' => true])->get('/admin/todos');
 
-        $this->assertNotSame(404, $manage->getStatusCode(), $this->failureOutput($manage));
+        $this->assertSame(200, $manage->getStatusCode(), $this->failureOutput($manage));
 
-        // 7. A generated form component mounts and renders over HTTP in the
-        // booted application. `streams:livewire` runs against the stream the
-        // recipe emitted, and its output has to answer a request: a stub that
-        // only parses is what shipped the first time.
-        $create = $this->get($this->serveGeneratedForm());
+        $panel = $manage->getContent();
 
-        $this->assertSame(200, $create->getStatusCode(), $this->failureOutput($create));
-        $this->assertStringContainsString('New Todos entry', $create->getContent());
-        $this->assertStringContainsString('wire:submit="save"', $create->getContent());
-        $this->assertStringContainsString('wire:model="title"', $create->getContent());
-        $this->assertStringContainsString('wire:model="completed"', $create->getContent());
+        // A rendered Livewire tree, the emitted table with its column and the
+        // saved entry, and the add action's modal trigger.
+        $this->assertPageContains('wire:snapshot="', $panel, 'the manage page is not a Livewire page');
+        $this->assertPageContains('todos-table', $panel, 'the emitted table did not render');
+        $this->assertPageContains('Manage Todos', $panel, 'the page heading did not render');
+        $this->assertPageContains('Add Todo', $panel, 'the add action did not render');
+        $this->assertPageContains('Ship the boot test', $panel, 'the saved entry did not render');
+        $this->assertPageMatches('/data-matching-total="\s*1"/', $panel, 'the table does not hold one entry');
+
+        // 7. The add action opens the form that build rendered, and its boolean
+        // field is a toggle.
+        $this->assertPageContains(
+            'aria-checked',
+            $this->mountGeneratedForm($panel),
+            'the boolean `completed` field did not render as a ToggleInput'
+        );
     }
 
     /**
-     * Generates the todos form component with `streams:livewire`, routes it as
-     * a full-page Livewire component and returns its URI.
+     * Rewrites the emitted `todos.actions.add` node with a recipe and builds the
+     * form class from it, the same two calls `streams:make` documents: a recipe
+     * edits the tree and does not write PHP, the path on its own builds it.
      *
-     * The generator writes into the running application: a class under a
-     * per-test namespace, and the Blade view under a name derived from the
-     * stream. Both are recorded so tearDown removes them again, and the class
-     * is required rather than autoloaded because the `App\` prefix of this
-     * process points at the scratch application, not at the test one.
+     * The emit's own form has only `title`, so the boolean field this adds is
+     * what the build stage has to map to a builder class.
      */
-    protected function serveGeneratedForm(): string
+    protected function regenerateAddForm(): void
     {
-        $suffix = bin2hex(random_bytes(4));
+        $recipe = $this->root.'/add-todo.recipe.json';
 
-        config(['livewire.class_namespace' => 'App\\Livewire\\Boot'.$suffix]);
+        file_put_contents($recipe, json_encode([
+            'path' => 'todos.actions.add',
+            'input' => [
+                'handle' => 'add',
+                'label' => 'Add Todo',
+                'type' => 'modal',
+                'form' => [
+                    'handle' => 'form',
+                    'name' => 'Add Todo',
+                    'sections' => [
+                        'basics' => [
+                            'handle' => 'basics',
+                            'name' => 'Basics',
+                            'fields' => [
+                                ['handle' => 'title', 'type' => 'string', 'required' => true],
+                                ['handle' => 'completed', 'type' => 'boolean'],
+                            ],
+                        ],
+                    ],
+                    'buttons' => [
+                        ['handle' => 'save', 'label' => 'Save'],
+                        ['handle' => 'cancel', 'label' => 'Cancel'],
+                    ],
+                ],
+            ],
+        ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
 
-        $this->artisan('streams:livewire', ['stream' => 'todos', '--type' => 'form'])
-            ->assertSuccessful();
+        $tree = ['--tree' => $this->root.'/streams.json', '--output' => $this->root];
 
-        $class = 'App\\Livewire\\Boot'.$suffix.'\\TodosForm';
-        $generated = app_path('Livewire/Boot'.$suffix.'/TodosForm.php');
-        $view = resource_path('views/livewire/todos-form.blade.php');
+        $edited = Artisan::call('streams:make', $tree + [
+            '--json' => $recipe,
+            '--no-interaction' => true,
+        ]);
+        $editedOutput = Artisan::output();
+        $edit = json_decode($editedOutput, true);
 
-        $this->appFiles[] = $generated;
-        $this->appFiles[] = $view;
+        $this->assertSame(0, $edited, $editedOutput);
+        $this->assertIsArray($edit, 'the recipe did not answer with JSON: '.$editedOutput);
+        $this->assertTrue($edit['written'] ?? false, $editedOutput);
 
-        $this->assertFileExists($generated);
-        $this->assertFileExists($view);
+        $built = Artisan::call('streams:make', $tree + [
+            'path' => 'todos.actions.add',
+            '--json' => true,
+            '--no-interaction' => true,
+        ]);
+        $output = Artisan::output();
+        $build = json_decode($output, true);
 
-        require_once $generated;
+        $this->assertSame(0, $built, $output);
+        $this->assertIsArray($build, 'the build did not answer with JSON: '.substr($output, 0, 400));
 
-        // Full-page components render inside `config('livewire.layout')`, and
-        // the emitted application has no public layout to point at.
-        $layout = $this->root.'/resources/views/layouts/boot.blade.php';
-
-        if (! is_dir(dirname($layout))) {
-            mkdir(dirname($layout), 0777, true);
+        foreach (['failed', 'unapplied', 'conflicts'] as $key) {
+            $this->assertSame([], $build['report'][$key] ?? [], $output);
         }
 
-        file_put_contents($layout, <<<'BLADE'
-            <!DOCTYPE html>
-            <html lang="en">
-            <head>@livewireStyles</head>
-            <body>{{ $slot }}@livewireScripts</body>
-            </html>
-            BLADE);
-        config(['livewire.layout' => 'layouts.boot']);
+        // The recipe edit landed in the stream file the app tree points at, which
+        // is the only reason the build has a boolean field to render.
+        $definition = json_decode((string) file_get_contents($this->root.'/streams/todos.json'), true);
+        $fields = $definition['ui']['actions']['add']['form']['sections']['basics']['fields'] ?? [];
 
-        Route::get('/todos/create', $class)->name('todos.create');
-        $this->app['router']->getRoutes()->refreshNameLookups();
+        $this->assertSame(['title', 'completed'], array_column($fields, 'handle'));
 
-        return '/todos/create';
+        // The build rendered the field from that node. A mapping that names a
+        // builder class the UI package does not have is caught here as well as in
+        // the mount below.
+        $form = (string) file_get_contents($this->root.'/app/Domains/Todos/Panel/Forms/TodosActionsAddForm.php');
+
+        $this->assertStringContainsString('ToggleInput::make(\'completed\')', $form, $form);
+        $this->assertStringNotContainsString('TextInput::make(\'completed\')', $form, $form);
+    }
+
+    /**
+     * Mounts the add action from the manage page and returns the HTML the mount
+     * answers with.
+     *
+     * This is the path a real app takes: the page renders the action button, the
+     * browser posts the call to the Livewire endpoint with the snapshot it was
+     * given, and the answer carries the rendered form. A field type mapped to a
+     * builder class that does not exist is a fatal error inside that answer, which
+     * is exactly what a string assertion on the generated file cannot see.
+     */
+    protected function mountGeneratedForm(string $html): string
+    {
+        $this->assertPageMatches(
+            "/mountAction\('([^']+)'\)/",
+            $html,
+            'the manage page renders no mountable action'
+        );
+
+        preg_match("/mountAction\('([^']+)'\)/", $html, $mountedAction);
+        $action = $mountedAction[1];
+
+        [, , $snapshot, $raw] = $this->snapshotFrom($html);
+
+        $mounted = $this->withSession(['_token' => $token = 'onboard-boot-mount'])
+            ->post('/livewire/update', [
+                'components' => [[
+                    'snapshot' => $raw,
+                    'updates' => [],
+                    'calls' => [[
+                        'class' => '',
+                        'method' => 'mountAction',
+                        'params' => [$action],
+                    ]],
+                ]],
+                'path' => $snapshot['memo']['path'] ?? 'admin/todos',
+                'method' => $snapshot['memo']['method'] ?? 'GET',
+            ], [
+                'X-Livewire' => 'true',
+                'X-CSRF-TOKEN' => $token,
+            ]);
+
+        $this->assertSame(200, $mounted->getStatusCode(), $this->failureOutput($mounted));
+
+        $body = json_encode(json_decode($mounted->getContent(), true), JSON_UNESCAPED_SLASHES);
+        $this->assertPageContains(
+            'completed',
+            (string) $body,
+            'the mounted form does not render the boolean field'
+        );
+
+        // The `boolean` field has to render through `Streams\Ui\Builders\Inputs\ToggleInput`
+        // (a switch button that entangles its state), not the default text input:
+        // the mapping in ComponentRenderer::INPUTS is what selects it, and the
+        // first shipped app mapped it to a class that does not exist.
+        $this->assertMatchesRegularExpression("/entangle\('[^']*completed'\)/", $body, 'completed did not render as a toggle');
+        $this->assertDoesNotMatchRegularExpression('/<input[^>]+completed/', $body, 'completed rendered as a text input');
+
+        return $body;
+    }
+
+    /**
+     * The two recipes an onboard run answers with today: the defaults a `laravel
+     * new` application takes, and everything on. Both have to boot.
+     *
+     * @return array<string, array{0: OnboardRecipe}>
+     */
+    public static function recipes(): array
+    {
+        return [
+            'default recipe' => [OnboardRecipe::fromArray([
+                'surface' => 'laravel',
+                'panels' => 1,
+                'api' => false,
+                'sample_domain' => 'Todos',
+            ])],
+            'kitchen sink' => [OnboardRecipe::fromArray([
+                'surface' => 'laravel',
+                'panels' => 1,
+                'api' => true,
+                'frontend' => true,
+                'sample_domain' => 'Todos',
+            ])],
+        ];
     }
 
     /**
@@ -348,6 +571,43 @@ class OnboardBootTest extends SdkTestCase
         return 'HTTP '.$response->getStatusCode().' '.substr(trim(preg_replace('/\s+/', ' ', $content) ?: ''), 0, 400);
     }
 
+    /**
+     * Content assertion for a rendered page. PHPUnit's own version prints the
+     * whole document on failure, which runs to tens of kilobytes and buries the
+     * reason for the failure, so this prints a short plain-text window instead.
+     */
+    protected function assertPageContains(string $needle, string $html, string $why): void
+    {
+        if (str_contains($html, $needle)) {
+            $this->assertTrue(true);
+
+            return;
+        }
+
+        $this->fail($why."\n\nexpected to find [".$needle.'] in '.$this->excerpt($html));
+    }
+
+    protected function assertPageMatches(string $pattern, string $html, string $why): void
+    {
+        if (preg_match($pattern, $html) === 1) {
+            $this->assertTrue(true);
+
+            return;
+        }
+
+        $this->fail($why."\n\nexpected to match [".$pattern.'] in '.$this->excerpt($html));
+    }
+
+    /**
+     * The document as flat text, trimmed to something a failure message carries.
+     */
+    protected function excerpt(string $html): string
+    {
+        $text = trim(preg_replace('/\s+/', ' ', strip_tags($html)) ?: '');
+
+        return '('.strlen($html).' bytes) '.substr($text, 0, 600);
+    }
+
     protected function scratchRoot(): string
     {
         $root = sys_get_temp_dir().'/streams-sdk-boot-'.uniqid('', true);
@@ -356,10 +616,11 @@ class OnboardBootTest extends SdkTestCase
 
         // The app root a `laravel new` application has before the first emit: the
         // welcome route the emitter re-points at the public page, the base
-        // controller the emitted page controller extends, and the two helper
-        // scripts the panel layout reads from `js/`. streams/ui ships the helpers
-        // under resources/js and expects them copied to the app root on install,
-        // which nothing in the SDK's own flow does yet.
+        // controller the emitted page controller extends, the manifest the
+        // applier's require steps edit, and the two helper scripts the panel
+        // layout reads from `js/`. streams/ui ships the helpers under
+        // resources/js and expects them copied to the app root on install, which
+        // nothing in the SDK's own flow does yet.
         mkdir($root.'/js', 0777, true);
         mkdir($root.'/app/Http/Controllers', 0777, true);
 
@@ -388,21 +649,85 @@ class OnboardBootTest extends SdkTestCase
             "<?php\n\nnamespace App\\Http\\Controllers;\n\nabstract class Controller\n{\n}\n"
         );
 
+        // Without a manifest the require steps are skipped as "no composer.json",
+        // and the Process fake would never be exercised.
+        file_put_contents(
+            $root.'/composer.json',
+            "{\n    \"name\": \"acme/boot-scratch\",\n    \"require\": {\n        \"php\": \"^8.3\"\n    }\n}\n"
+        );
+
         return $root;
     }
 
     /**
-     * Applies the default recipe (panel, env-admin auth, no API) plus the
-     * kitchen-sink domain slice into $root.
+     * The panel layout and the table builder read their JavaScript out of
+     * `vendor/streams/...` under the base path, the way those files sit in a
+     * real application. Testbench's skeleton has no `vendor` directory, so put
+     * a symlink to the installed packages where the asset manager looks.
      */
-    protected function emitApplication(string $root): void
+    protected function linkVendor(): void
     {
-        (new DomainScaffold)->emit('Todos', $root, force: true);
-        (new ManageUiEmitter)->emit('Todos', $root);
+        $target = realpath(__DIR__.'/../../../vendor/streams');
+        $link = base_path('vendor/streams');
 
-        $result = (new SurfaceEmitter)->emit($root, true, false, true, 'env-admin', ['todos']);
+        if (! $target || is_file($link)) {
+            return;
+        }
 
-        $this->assertSame([], $result['skipped'], 'the emitter skipped a surface: '.implode(', ', $result['skipped']));
+        if (! is_dir(dirname($link))) {
+            mkdir(dirname($link), 0777, true);
+            $this->appFiles[] = dirname($link);
+        }
+
+        if (! is_link($link)) {
+            symlink($target, $link);
+        }
+
+        $this->vendorLink = $link;
+    }
+
+    /**
+     * Saves one entry so the emitted table has a row to render.
+     *
+     * The emitted stream's filebase source reads and writes the running
+     * application's own `streams/data/<handle>` directory, which for this test
+     * is inside the Testbench skeleton, so what was already there is remembered
+     * and the new files are removed again in tearDown.
+     */
+    protected function withTableEntry(string $handle, array $attributes): void
+    {
+        $dir = base_path('streams/data/'.$handle);
+
+        if (! isset($this->entryFiles[$dir])) {
+            if (! is_dir($dir)) {
+                mkdir($dir, 0777, true);
+                $this->entryDirs[] = $dir;
+            }
+
+            $this->entryFiles[$dir] = glob($dir.'/*') ?: [];
+        }
+
+        entries($handle)->create($attributes);
+    }
+
+    protected function removeEntries(): void
+    {
+        foreach ($this->entryFiles as $dir => $existing) {
+            foreach (glob($dir.'/*') ?: [] as $file) {
+                if (! in_array($file, $existing, true)) {
+                    @unlink($file);
+                }
+            }
+        }
+
+        foreach (array_reverse($this->entryDirs) as $dir) {
+            @rmdir($dir);
+            @rmdir(dirname($dir));
+            @rmdir(dirname($dir, 2));
+        }
+
+        $this->entryFiles = [];
+        $this->entryDirs = [];
     }
 
     /**

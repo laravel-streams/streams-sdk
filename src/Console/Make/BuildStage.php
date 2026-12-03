@@ -173,12 +173,18 @@ class BuildStage
 
     /**
      * Write the planned adds and edits, then record owned hashes in streams.lock.
-     * Skipped, unapplied, and conflicting files stay as they are.
+     * Skipped, unapplied, and conflicting files stay as they are. Under $dryRun
+     * the plan still describes every file, but nothing is written — not the PHP
+     * and not streams.lock.
      */
-    public function apply(BuildPlan $plan, string $outputRoot): void
+    public function apply(BuildPlan $plan, string $outputRoot, bool $dryRun = false): void
     {
         if ($this->memory === null || $this->lock === null) {
             throw new \RuntimeException('BuildStage::plan() must run before apply().');
+        }
+
+        if ($dryRun) {
+            return;
         }
 
         $contents = [];

@@ -4,7 +4,6 @@ namespace Streams\Sdk\Console\Commands;
 
 use Illuminate\Console\Command;
 use Streams\Sdk\Console\Onboard\OnboardApplier;
-use Streams\Sdk\Console\Onboard\OnboardLock;
 use Streams\Sdk\Console\Onboard\OnboardRecipe;
 use Streams\Sdk\Console\Onboard\RecipeValidator;
 
@@ -28,6 +27,7 @@ class StreamsOnboard extends Command
                             {--no-write : Do not write streams.onboard.json}
                             {--apply : Apply implemented generator steps for this recipe}
                             {--force : Overwrite existing scaffold files when applying}
+                            {--dry-run : With --apply: report all steps without writing any files or running composer commands}
                             {--recipe= : Preset name, path to a recipe JSON file, or - for stdin}
                             {--check : Apply the recipe to a temp tree and diff lock-tracked files against this app}';
 
@@ -38,6 +38,12 @@ class StreamsOnboard extends Command
 
     public function handle(OnboardApplier $applier): int
     {
+        if ($this->option('dry-run') && ! $this->option('apply')) {
+            $this->components->error('--dry-run must be combined with --apply; alone it would write files.');
+
+            return self::FAILURE;
+        }
+
         $surface = $this->option('surface') === 'js' ? 'js' : 'laravel';
 
         $this->components->info('🧂 SALLT onboard — Streams · Alpine · Laravel · Livewire · Tailwind');
@@ -73,7 +79,9 @@ class StreamsOnboard extends Command
             );
         }
 
-        if (! $this->option('no-write')) {
+        // --dry-run promises no writes at all, so the recipe file is held back
+        // too; the apply report below is the whole output.
+        if (! $this->option('no-write') && ! $this->option('dry-run')) {
             $path = OnboardRecipe::path();
             $recipe->write($path);
             $this->newLine();
@@ -84,7 +92,7 @@ class StreamsOnboard extends Command
             return $this->checkRecipe($applier, $recipe);
         }
 
-        if ($this->option('apply')) {
+        if ($this->shouldApply()) {
             return $this->applyRecipe($applier, $recipe);
         }
 
@@ -92,6 +100,17 @@ class StreamsOnboard extends Command
         $this->line('Golden app later: regenerate <comment>RyanThompson/todos</comment> from this recipe and rebase onto it.');
 
         return self::SUCCESS;
+    }
+
+    /**
+     * --dry-run is a read-only apply: same plan, same report, composer steps
+     * printed instead of run, so it takes the same recipe-resolution path. It
+     * is only reachable with --apply (see the guard in handle()), so the plan
+     * never depends on which of the two flags was typed.
+     */
+    protected function shouldApply(): bool
+    {
+        return (bool) $this->option('apply') || (bool) $this->option('dry-run');
     }
 
     protected function resolveRecipe(string $surface): ?OnboardRecipe
@@ -111,7 +130,7 @@ class StreamsOnboard extends Command
         $rediscover = $this->option('kitchen-sink') || $this->option('defaults');
         $recipePath = OnboardRecipe::path();
 
-        if ($this->option('apply') && ! $rediscover && is_file($recipePath)) {
+        if ($this->shouldApply() && ! $rediscover && is_file($recipePath)) {
             $decoded = json_decode((string) file_get_contents($recipePath), true);
             if (! is_array($decoded)) {
                 $this->components->error('Invalid streams.onboard.json');
@@ -124,7 +143,7 @@ class StreamsOnboard extends Command
             return OnboardRecipe::fromArray($decoded);
         }
 
-        if ($this->option('apply') && ! $rediscover && ! is_file($recipePath)) {
+        if ($this->shouldApply() && ! $rediscover && ! is_file($recipePath)) {
             $this->components->error('No streams.onboard.json — run discovery first, or pass --kitchen-sink / --defaults with --apply.');
 
             return null;
@@ -164,7 +183,9 @@ class StreamsOnboard extends Command
         $this->newLine();
         $this->components->info('Applying recipe');
 
-        $results = $applier->apply($recipe, base_path(), (bool) $this->option('force'));
+        $dryRun = (bool) $this->option('dry-run');
+
+        $results = $applier->apply($recipe, base_path(), (bool) $this->option('force'), $dryRun);
 
         $this->table(
             ['Step', 'Status', 'Note'],
@@ -176,11 +197,14 @@ class StreamsOnboard extends Command
         $failed = array_filter($results, fn (array $step) => ($step['status'] ?? '') === 'failed');
 
         foreach ($results as $step) {
-            if (($step['status'] ?? '') !== 'applied' || ! isset($step['detail'])) {
+            if (! in_array($step['status'] ?? '', ['applied', 'dry-run'], true) || ! isset($step['detail'])) {
                 continue;
             }
 
             $detail = $step['detail'];
+            if (isset($detail['command'])) {
+                $this->line('  $ '.$detail['command']);
+            }
             foreach ($detail['files'] ?? [] as $file) {
                 $this->line('  + '.$this->relativePath((string) $file));
             }
@@ -206,7 +230,22 @@ class StreamsOnboard extends Command
 
         $this->newLine();
         $this->components->success('Apply finished.');
-        $this->line('Run <comment>php artisan streams:validate</comment> to re-check stream sources.');
+
+        // Validate only once the Composer packages the recipe asks for are
+        // actually present: streams:validate reads stream sources through
+        // streams/core, and a panel/api source needs streams/ui and streams/api
+        // resolved first, or the run reports errors the app cannot fix.
+        $pending = array_filter(
+            $results,
+            fn (array $step) => isset(OnboardApplier::REQUIRE_PACKAGES[$step['id']])
+                && ! in_array($step['status'] ?? '', ['applied', 'skipped'], true),
+        );
+
+        if ($pending !== []) {
+            $this->line('Composer steps above were reported, not run. Re-run without <comment>--dry-run</comment> to install them, then validate.');
+        } else {
+            $this->line('Run <comment>php artisan streams:validate</comment> to re-check stream sources.');
+        }
 
         // A panel page needs its Vite bundle: without a manifest every page is a
         // 500, so this is a required step, not a suggestion, and it is printed

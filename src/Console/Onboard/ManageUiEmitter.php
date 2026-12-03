@@ -31,10 +31,11 @@ final class ManageUiEmitter
      *     handle: string,
      *     tree_files: list<string>,
      *     php_files: list<string>,
-     *     steps: list<array{kind: string, path: string}>
+     *     steps: list<array{kind: string, path: string}>,
+     *     note?: string
      * }
      */
-    public function emit(string $domain, string $basePath): array
+    public function emit(string $domain, string $basePath, bool $dryRun = false): array
     {
         $domain = Str::studly($domain);
         $handle = Str::snake($domain);
@@ -42,6 +43,19 @@ final class ManageUiEmitter
         $root = $base.'/streams.json';
 
         if (! is_file($root)) {
+            if ($dryRun) {
+                // Only a real apply writes the app tree, so a dry run of a fresh
+                // app has no tree to edit yet. The scaffold step already reports
+                // streams.json, and nothing below can be planned without it.
+                return [
+                    'handle' => $handle,
+                    'tree_files' => [$root],
+                    'php_files' => [],
+                    'steps' => [],
+                    'note' => 'Manage UI needs the app tree the domain scaffold step writes',
+                ];
+            }
+
             throw new \RuntimeException("App tree missing at [{$root}]; emit the domain scaffold first.");
         }
 
@@ -87,14 +101,14 @@ final class ManageUiEmitter
                 throw new \RuntimeException('Invalid '.$step['kind'].' at '.$step['path'].': '.implode('; ', $messages));
             }
 
-            $result = $editor->apply($root, $step['path'], $step['input'], false);
+            $result = $editor->apply($root, $step['path'], $step['input'], $dryRun);
             $treeFiles[] = $base.'/'.$result['file'];
         }
 
         $tree = AppTree::load($root);
         $build = new BuildStage($this->paths);
         $plan = $build->plan($tree, $handle, $base);
-        $build->apply($plan, $base);
+        $build->apply($plan, $base, $dryRun);
 
         return [
             'handle' => $handle,

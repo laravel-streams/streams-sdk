@@ -22,6 +22,9 @@ final class DomainScaffold
     ) {}
 
     /**
+     * Writes nothing under $dryRun: every path the emit would create is still
+     * returned in `files` (and `skipped` for files a re-run would leave alone).
+     *
      * @return array{
      *     domain: string,
      *     handle: string,
@@ -32,7 +35,7 @@ final class DomainScaffold
      *     validation: array{valid: bool, errors: array<int, string>, warnings: array<int, string>, source_type: string|null}
      * }
      */
-    public function emit(string $domain, string $basePath, bool $force = false): array
+    public function emit(string $domain, string $basePath, bool $force = false, bool $dryRun = false): array
     {
         $domain = Str::studly($domain);
         $handle = Str::snake($domain);
@@ -45,14 +48,15 @@ final class DomainScaffold
         $files = [];
         $skipped = [];
 
-        $this->write($base."/app/Domains/{$domain}/Models/{$entity}.php", $this->modelPhp($domain, $entity), $force, $files, $skipped);
-        $this->write($base."/app/Domains/{$domain}/Repositories/{$domain}.php", $this->repositoryPhp($domain), $force, $files, $skipped);
+        $this->write($base."/app/Domains/{$domain}/Models/{$entity}.php", $this->modelPhp($domain, $entity), $force, $dryRun, $files, $skipped);
+        $this->write($base."/app/Domains/{$domain}/Repositories/{$domain}.php", $this->repositoryPhp($domain), $force, $dryRun, $files, $skipped);
 
         foreach (self::LOCALES as $locale) {
             $this->write(
                 $base."/lang/{$locale}/domains/{$handle}.php",
                 $this->langPhp($handle, $entity),
                 $force,
+                $dryRun,
                 $files,
                 $skipped,
             );
@@ -60,9 +64,9 @@ final class DomainScaffold
 
         $stream = $this->streamDefinition($domain, $handle, $entity, $modelFqcn, $repositoryFqcn);
         $streamPath = $base."/streams/{$handle}.json";
-        $this->write($streamPath, json_encode($stream, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES)."\n", $force, $files, $skipped);
+        $this->write($streamPath, json_encode($stream, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES)."\n", $force, $dryRun, $files, $skipped);
 
-        $this->ensureAppTree($base, $domain, $handle, $force, $files, $skipped);
+        $this->ensureAppTree($base, $domain, $handle, $force, $dryRun, $files, $skipped);
 
         $validation = $this->validator->validate($stream);
 
@@ -81,10 +85,16 @@ final class DomainScaffold
      * @param  list<string>  $files
      * @param  list<string>  $skipped
      */
-    protected function write(string $path, string $contents, bool $force, array &$files, array &$skipped): void
+    protected function write(string $path, string $contents, bool $force, bool $dryRun, array &$files, array &$skipped): void
     {
         if (is_file($path) && ! $force) {
             $skipped[] = $path;
+
+            return;
+        }
+
+        if ($dryRun) {
+            $files[] = $path;
 
             return;
         }
@@ -105,7 +115,7 @@ final class DomainScaffold
      * @param  list<string>  $files
      * @param  list<string>  $skipped
      */
-    protected function ensureAppTree(string $base, string $domain, string $handle, bool $force, array &$files, array &$skipped): void
+    protected function ensureAppTree(string $base, string $domain, string $handle, bool $force, bool $dryRun, array &$files, array &$skipped): void
     {
         $path = $base.'/streams.json';
         $ref = "streams/{$handle}.json";
@@ -121,7 +131,7 @@ final class DomainScaffold
                     ],
                 ],
             ];
-            $this->write($path, json_encode($tree, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES)."\n", true, $files, $skipped);
+            $this->write($path, json_encode($tree, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES)."\n", true, $dryRun, $files, $skipped);
 
             return;
         }
@@ -145,7 +155,7 @@ final class DomainScaffold
         $streams[$handle] = ['$ref' => $ref];
         $decoded['streams'] = $streams;
 
-        $this->write($path, json_encode($decoded, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES)."\n", true, $files, $skipped);
+        $this->write($path, json_encode($decoded, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES)."\n", true, $dryRun, $files, $skipped);
     }
 
     protected function modelPhp(string $domain, string $entity): string

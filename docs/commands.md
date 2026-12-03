@@ -38,6 +38,7 @@ The interactive menu has two items: **Streams** and **Exit**. Streams prints a t
 | [`streams:schema`](#streamsschema) | Writes per-stream `{id}.schema.json` entry schemas and the app-definition schema |
 | [`streams:make`](#streamsmake) | Compares the app JSON tree with generated code, prints a plan, then adds or edits files |
 | [`streams:capture`](#streamscapture) | Reads existing builder settings into the app JSON tree (`streams.json`) |
+| [`streams:onboard`](#streamsonboard) | Discovers SALLT generation options, writes `streams.onboard.json`, and applies the generators with `--apply` |
 | [`streams:livewire`](#streamslivewire) | Generates Livewire 3 index, form, and show components |
 | [`streams:tap`](#streamstap) | Calls a tap URL with query-string input |
 | [`streams:stub:publish`](#streamsstubpublish) | Copies the versioned SDK stub set into the app so generated output can be overridden |
@@ -419,6 +420,26 @@ php artisan streams:capture --root=. --tree=streams-captured.json
 `--dry-run` and `--json` print the captured tree and exit success without writing. On a write, the command prints `captured: {tree file}`. Builder files that cannot be parsed or have no builder class are reported as `skipped builder [{file}]: {reason}` warnings and skipped; the rest of the tree is still written. If the tree's directory does not exist, the command fails with a message.
 
 The captured tree is meant for humans and agents to review and edit before `streams:make` builds from it. Opaque nodes keep the parts that cannot be represented as data attached to their source, so the tree remains valid for the app schema.
+
+### streams:onboard
+
+```bash
+php artisan streams:onboard {--surface=laravel} {--defaults} {--kitchen-sink} {--json} {--no-write} {--apply} {--force} {--dry-run} {--recipe=} {--check}
+```
+
+`streams:onboard` is the create-project front door. It discovers the generation options for an app (front end, panels, multi-tenancy, API, sample domain), writes them to `streams.onboard.json`, and with `--apply` runs the generator steps that exist for that recipe. `--defaults` and `--kitchen-sink` answer the prompts with the minimal and the full recipe; `--recipe` takes a preset name, a JSON file, or `-` for stdin; `--json` prints the recipe instead of the tables; `--check` applies the recipe to a temp tree and diffs the result against this app. Aliased as `sallt:onboard`.
+
+`--dry-run` is a preview of `--apply`, and it needs it. Alone it prints `--dry-run must be combined with --apply; alone it would write files.` and exits `1` before the recipe tables are printed, because on its own the flag used to run the same file steps as a real apply. Paired with `--apply` it prints the same apply report a real run prints and holds every write back: `streams.onboard.json` is not written, each `composer require` step is listed as `$ composer require ...` instead of running, the domain, manage-UI and surface generators list their files as `+ path` under a `dry-run` status instead of emitting them, and no `streams.lock` is recorded. That is how an agent reads the plan before spending install time.
+
+```bash
+# Preview the minimal recipe: the report of an apply, nothing written.
+php artisan streams:onboard --apply --dry-run --defaults
+
+# Refused: --dry-run on its own is not a preview.
+php artisan streams:onboard --dry-run --defaults
+```
+
+Because the composer steps in a preview are reported rather than run, that run closes with `Re-run without --dry-run to install them`. The preview holds those writes back whatever the recipe asks for: even `--kitchen-sink`, which emits a domain, a panel, and an API, leaves the application byte for byte as it found it. One step reads as well as writes — manage-UI edits the app tree the scaffold step emits — so in a preview of a fresh app it reports `streams.json` and a note in place of the panel pages it cannot plan without that tree. `--check` is the file-by-file preview of a whole recipe, because it applies the recipe to a temp tree and diffs it.
 
 ### streams:livewire
 

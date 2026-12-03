@@ -8,41 +8,55 @@ use Streams\Sdk\Console\Make\Paths;
 use Streams\Sdk\Support\AppTree;
 
 /**
- * Emits the API provider, public Blade/Alpine page, panel registration,
- * and optional env-admin login. Seeded files are skipped unless $force.
+ * Emits the app provider (API route entries and panel registration), the
+ * public Blade/Alpine page, and optional env-admin login. Seeded files are
+ * skipped unless $force.
  */
 final class SurfaceEmitter
 {
     /**
-     * npm dependencies the emitted front-end entry imports, and the specs every
-     * earlier SDK emitted for them. A spec in the second list is this class's
-     * own mistake on disk, so re-onboarding repairs it; anything else in
-     * package.json is the app's choice.
+     * npm dependencies the emitted front-end entry imports, and the spec this
+     * SDK emits for each of them. Anything already in package.json is the
+     * app's own choice and survives a re-onboard.
      */
     private const DEPENDENCIES = [
-        '@laravel-streams/api-client' => '^3.0.0',
+        '@laravel-streams/api-client' => '^3.1.0',
         'alpinejs' => '^3.14.0',
     ];
 
-    /** @var array<string, list<string>> */
-    private const REPAIRABLE_DEPENDENCY_SPECS = [
-        '@laravel-streams/api-client' => ['file:../_packages/api-client'],
-    ];
+    /**
+     * Set by emit() from --dry-run. Every write in this class goes through
+     * put(), so one flag keeps the emit read-only: paths are still listed in
+     * `files`, but nothing is created or edited on disk.
+     */
+    protected bool $dryRun = false;
 
     /**
      * @param  list<string>  $streams
      * @return array{files: list<string>, skipped: list<string>}
      */
-    public function emit(string $base, bool $frontend, bool $api, bool $panel, string $auth, array $streams, bool $force = false): array
+    public function emit(string $base, bool $frontend, bool $api, bool $panel, string $auth, array $streams, bool $force = false, bool $dryRun = false): array
     {
         $base = rtrim($base, '/');
         $files = [];
         $skipped = [];
+        $this->dryRun = $dryRun;
+
+        // The login page is a standalone Livewire component: no panel resource
+        // declares it in getPages(), so the provider registers it itself.
+        $standalonePages = $panel && $auth === 'env-admin'
+            ? ['\App\Domains\Admin\Panel\Pages\Login::class']
+            : [];
+
+        // The provider registers the panel as well as the API routes, so a
+        // panel-only recipe needs it too; only the API keys belong to $api.
+        if ($panel || $api) {
+            $this->write($base.'/app/Providers/StreamsServiceProvider.php', $this->provider($base, $panel, $api, $auth, $standalonePages), $force, $files, $skipped);
+            $this->ensureProviderListed($base, $force, $files, $skipped);
+        }
 
         if ($api) {
             $allow = $streams === [] ? 'todos,categories,tags' : implode(',', $streams);
-            $this->write($base.'/app/Providers/StreamsServiceProvider.php', $this->provider($base, $panel, $auth), $force, $files, $skipped);
-            $this->ensureProviderListed($base, $force, $files, $skipped);
             $this->ensureEnv($base, $allow, $auth, $files, $skipped);
         }
 
@@ -55,17 +69,16 @@ final class SurfaceEmitter
             $this->ensureVite($base, $files, $skipped);
         }
 
-        if ($panel) {
-            $this->write($base.'/app/Livewire/PanelPage.php', $this->panelPage(), $force, $files, $skipped);
-        }
+        // No app-side panel page base is seeded: generated pages extend
+        // Streams\Ui\Livewire\Pages\PanelPage directly, so an App\Livewire\PanelPage
+        // stub was dead code in every onboarded app.
 
         if ($panel && $auth === 'env-admin') {
             $this->write($base.'/app/Livewire/BasicPage.php', $this->basicPage(), $force, $files, $skipped);
+            $this->write($base.'/resources/views/livewire/app/basic-page.blade.php', $this->basicPageView(), $force, $files, $skipped);
             $this->write($base.'/app/Domains/Admin/Panel/Forms/LoginForm.php', $this->loginForm(), $force, $files, $skipped);
-            $this->write($base.'/app/Domains/Admin/Panel/Pages/Login.php', $this->loginPage(), $force, $files, $skipped);
+            $this->write($base.'/app/Domains/Admin/Panel/Pages/Login.php', $this->loginPage($frontend), $force, $files, $skipped);
             $this->write($base.'/app/Http/Middleware/EnsureEnvAdmin.php', $this->middleware(), $force, $files, $skipped);
-            $this->write($base.'/resources/views/layouts/admin-login.blade.php', $this->loginLayout(), $force, $files, $skipped);
-            $this->write($base.'/resources/views/livewire/admin/login.blade.php', $this->loginLivewireView(), $force, $files, $skipped);
             $this->ensureAdminRoutes($base, $files, $skipped);
             $this->seedEnvState($base, $files, $skipped);
         }
@@ -85,13 +98,7 @@ final class SurfaceEmitter
             return;
         }
 
-        $dir = dirname($path);
-        if (! is_dir($dir)) {
-            mkdir($dir, 0777, true);
-        }
-
-        file_put_contents($path, $contents);
-        $files[] = $path;
+        $this->put($path, $contents, $files);
     }
 
     /**
@@ -104,6 +111,24 @@ final class SurfaceEmitter
     {
         if (is_file($path)) {
             $skipped[] = $path;
+
+            return;
+        }
+
+        $this->put($path, $contents, $files);
+    }
+
+    /**
+     * The one place this class touches the filesystem: creates the parent
+     * directory, writes the file, and lists the path. Under --dry-run it only
+     * lists the path, which is what makes the plan readable without an install.
+     *
+     * @param  list<string>  $files
+     */
+    protected function put(string $path, string $contents, array &$files): void
+    {
+        if ($this->dryRun) {
+            $files[] = $path;
 
             return;
         }
@@ -126,7 +151,12 @@ final class SurfaceEmitter
         return "'web'";
     }
 
-    protected function provider(string $base, bool $panel, string $auth): string
+    /**
+     * @param  list<string>  $standalonePages  Leading-backslash qualified standalone
+     *                                         Livewire page classes to register as
+     *                                         components (the env-admin login).
+     */
+    protected function provider(string $base, bool $panel, bool $api, string $auth, array $standalonePages = []): string
     {
         // ADR 0019 rule 5: a page is routed only through its resource's
         // getPages(), so the panel registers resources. Sweeping the Pages
@@ -147,7 +177,47 @@ final class SurfaceEmitter
 PHP
         : '';
 
-        $authNote = $auth === 'env-admin' ? "\n        // Panel login is the env-admin middleware on /admin." : '';
+        // The facade only exists once streams/api is installed, so an API import
+        // in a panel-only provider is a class the app cannot resolve.
+        $apiCode = $api ? <<<'PHP'
+        if (config('streams.api.enabled')) {
+            API::routeEntries();
+        }
+PHP
+        : '';
+
+        $apiImport = $api ? "use Streams\\Api\\Support\\Facades\\API;\n" : '';
+
+        // A standalone page (the env-admin login) has no resource to route it, so
+        // the provider registers it as a Livewire component. Nothing else emits a
+        // standalone page, so a panel-only provider keeps neither the import nor
+        // the $components array.
+        $livewire = $panel && $auth === 'env-admin' && $standalonePages !== [];
+        $livewireImport = $livewire ? "use Livewire\\Livewire;\n" : '';
+        $componentsProperty = '';
+        $componentsLoop = '';
+
+        if ($livewire) {
+            $entries = implode('', array_map(
+                fn (string $class): string => "        {$class},\n",
+                $standalonePages,
+            ));
+
+            $componentsProperty = "    // Standalone Livewire pages: no panel resource routes them, so\n"
+                ."    // this provider registers them as components.\n"
+                ."    protected array \$components = [\n{$entries}    ];\n\n";
+
+            $componentsLoop = "        foreach (\$this->components as \$component) {\n"
+                ."            Livewire::component(\$component);\n"
+                .'        }';
+        }
+
+        $authNote = $auth === 'env-admin' ? '        // Panel login is the env-admin middleware on /admin.' : '';
+
+        $boot = implode("\n", array_values(array_filter(
+            [$apiCode, $panelCode, $authNote, $componentsLoop],
+            fn (string $code): bool => $code !== '',
+        )));
 
         return <<<PHP
 <?php
@@ -155,16 +225,12 @@ PHP
 namespace App\\Providers;
 
 use Illuminate\\Support\\ServiceProvider;
-use Streams\\Api\\Support\\Facades\\API;
-
+{$livewireImport}{$apiImport}
 class StreamsServiceProvider extends ServiceProvider
 {
-    public function boot(): void
+{$componentsProperty}    public function boot(): void
     {
-        if (config('streams.api.enabled')) {
-            API::routeEntries();
-        }
-{$panelCode}{$authNote}
+{$boot}
     }
 }
 
@@ -231,8 +297,7 @@ PHP;
                 $contents
             );
         }
-        file_put_contents($path, $contents);
-        $files[] = $path;
+        $this->put($path, $contents, $files);
     }
 
     /**
@@ -253,16 +318,14 @@ PHP;
         }
 
         if (! str_contains($contents, 'STREAMS_API_ENABLED')) {
-            file_put_contents($path, rtrim($contents).$extra);
-            $files[] = $path;
+            $this->put($path, rtrim($contents).$extra, $files);
         } else {
             $skipped[] = $path;
         }
 
         $env = $base.'/.env';
         if (is_file($env) && ! str_contains((string) file_get_contents($env), 'STREAMS_API_ENABLED')) {
-            file_put_contents($env, rtrim((string) file_get_contents($env)).$extra);
-            $files[] = $env;
+            $this->put($env, rtrim((string) file_get_contents($env)).$extra, $files);
         }
     }
 
@@ -308,32 +371,19 @@ HTML;
     }
 
     /**
-     * The public Alpine entry.
-     *
-     * The import list is a contract with the PUBLISHED package, not with the
-     * api-client checkout: a fresh app installs @laravel-streams/api-client
-     * from npm, where the latest release (3.0.0) exports no `CsrfMiddleware`.
-     * Importing a name the installed bundle does not export fails the Vite
-     * build, so no public/build/manifest.json is ever written, the panel
-     * layout's @vite() throws ViteManifestNotFound, and every panel page
-     * returns HTTP 500. Pinned by
-     * SurfaceEmitterTest::test_the_emitted_entry_imports_only_published_exports.
+     * The public Alpine entry. The api-client's `CsrfMiddleware` carries the
+     * CSRF token, so the entry sets no header of its own.
      */
     protected function alpine(): string
     {
         return <<<'JS'
 // Public todos Alpine entry is app-owned after first onboard emit. Customize resources/js/todos.js.
 import Alpine from 'alpinejs';
-import { Client } from '@laravel-streams/api-client';
-
-// Laravel hands the CSRF token to the page through the meta tag in
-// resources/views/todos.blade.php, so the entry needs nothing beyond Client.
-// Once your app runs api-client 3.1 or newer, prefer its CsrfMiddleware.
-const csrfToken = document.querySelector('meta[name="csrf-token"]')?.content ?? null;
+import { Client, CsrfMiddleware } from '@laravel-streams/api-client';
 
 const client = new Client({
     baseURL: '/api/',
-    request: csrfToken ? { headers: { 'X-CSRF-TOKEN': csrfToken } } : {},
+    middleware: [new CsrfMiddleware()],
 });
 
 Alpine.data('todosPage', () => ({
@@ -392,23 +442,21 @@ JS;
             "input: ['resources/css/app.css', 'resources/js/app.js', 'resources/js/todos.js'],",
             $contents
         );
-        file_put_contents($path, $contents);
-        $files[] = $path;
+        $this->put($path, $contents, $files);
     }
 
     /**
-     * npm specs only: a `file:` path is resolved against the *app*, so
-     * `file:../_packages/api-client` — a path inside the Streams monorepo
-     * checkout — silently installs nothing in a normal app (npm exits 0, links
-     * a directory that does not exist) and the build cannot resolve the
-     * client. 3.0.0 is the newest published release; the caret also picks up
-     * 3.1.0 once it is published, and the emitted entry imports names both
-     * versions export.
+     * Registry specs only: the client is a published package and a `file:` path
+     * is resolved against the *app*, so a path inside the Streams monorepo
+     * checkout silently installs nothing in a normal app (npm exits 0, links a
+     * directory that does not exist) and the build cannot resolve the client.
+     * ^3.1.0 is the line the emitted entry imports from — `CsrfMiddleware` is
+     * exported there, so the spec has to reach it.
      *
-     * Only the specs this SDK itself emitted are replaced. Any other pin is
-     * the app's own decision (a local `link:` while working on the client, a
-     * held-back version) and survives untouched, so re-onboarding does not
-     * police package.json.
+     * package.json is written only where the dependency is absent. Any spec the
+     * app already has is its own decision (a local `link:` while working on the
+     * client, a held-back version) and survives untouched, so re-onboarding
+     * does not police package.json.
      *
      * @param  list<string>  $files
      * @param  list<string>  $skipped
@@ -429,9 +477,9 @@ JS;
         foreach (self::DEPENDENCIES as $name => $constraint) {
             $current = $json['dependencies'][$name] ?? null;
 
-            // Absent (a fresh app) or a spec this class emitted before.
-            $writable = $current === null
-                || in_array($current, array_merge([$constraint], self::REPAIRABLE_DEPENDENCY_SPECS[$name] ?? []), true);
+            // Absent (a fresh app) or the spec this class emits; the app's own
+            // pin is left alone.
+            $writable = $current === null || $current === $constraint;
 
             if (! $writable) {
                 continue;
@@ -449,8 +497,7 @@ JS;
             return;
         }
 
-        file_put_contents($package, json_encode($json, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES)."\n");
-        $files[] = $package;
+        $this->put($package, json_encode($json, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES)."\n", $files);
     }
 
     protected function pointHomeRoute(string $base, array &$files, array &$skipped): void
@@ -472,30 +519,14 @@ JS;
             "Route::get('/', \\App\\Http\\Controllers\\TodosPageController::class);",
             $contents
         );
-        file_put_contents($path, $contents);
-        $files[] = $path;
+        $this->put($path, $contents, $files);
     }
 
-    protected function panelPage(): string
-    {
-        return <<<'PHP'
-<?php
-
-namespace App\Livewire;
-
-use Streams\Ui\Livewire\Pages\PanelPage as StreamsPanelPage;
-
-/**
- * Seeded base so generated manage pages can extend App\Livewire\PanelPage.
- * The real layout lives in streams/ui.
- */
-abstract class PanelPage extends StreamsPanelPage
-{
-}
-
-PHP;
-    }
-
+    /**
+     * The app-side base for non-panel pages, matching the reference layout: the
+     * streams/ui Page base owns the render and the layout, and HasComponents
+     * owns the component list a page renders.
+     */
     protected function basicPage(): string
     {
         return <<<'PHP'
@@ -503,32 +534,97 @@ PHP;
 
 namespace App\Livewire;
 
-use Livewire\Component;
-use Illuminate\Contracts\View\View;
-use Streams\Ui\Livewire\Forms\InteractsWithForms;
-use Streams\Ui\Builders\Concerns\HasComponents;
+use Streams\Ui\Builders\Concerns as Common;
+use Streams\Ui\Livewire\Pages\Page;
 
 /**
  * Lightweight Livewire host for non-panel pages (e.g. login) without table/action chrome.
  */
-abstract class BasicPage extends Component
+abstract class BasicPage extends Page
 {
-    use HasComponents;
-    use InteractsWithForms;
+    use Common\HasComponents;
 
     public ?array $data = [];
 
-    protected static string $view;
+    protected static string $view = 'livewire.app.basic-page';
 
-    protected static string $layout = 'layouts.admin-login';
+    /**
+     * Heading drawn above the page's components inside the centered column.
+     * Every page but the login leaves it null, and the shell then renders the
+     * way it did before. The description below it is the one the Page base
+     * already carries.
+     */
+    protected ?string $heading = null;
 
-    public function render(): View
+    /**
+     * Optional link drawn under the page's components. A page sets it when it
+     * has somewhere back to: the login points at the public todos page the
+     * frontend half of the recipe emitted. Pages that leave it null render no
+     * anchor, so the shared shell stays the same file for every recipe.
+     */
+    protected ?array $backLink = null;
+
+    /**
+     * Pages override this to render their forms, tables and actions.
+     */
+    public function getComponents(): array
     {
-        return view(static::$view)->layout(static::$layout);
+        return [];
+    }
+
+    public function getHeading(): ?string
+    {
+        return $this->heading;
+    }
+
+    public function getBackLink(): ?array
+    {
+        return $this->backLink;
     }
 }
 
 PHP;
+    }
+
+    /**
+     * The Blade the Page base renders for a BasicPage: the panel's own page
+     * shell with the components centered in it, and no background mesh (that is
+     * the app's own decoration in the reference app, not part of the shell).
+     * A page's components are either Livewire class names or built components,
+     * so the shell renders each half its own way.
+     *
+     * The same file is emitted for every recipe. A page that has a way back
+     * sets the `backLink` the base class exposes, and the shell draws it under
+     * the components only when the page did; the login does that for the todos
+     * page the frontend half of the recipe emitted, and a panel-only recipe has
+     * no page that sets one.
+     */
+    protected function basicPageView(): string
+    {
+        return <<<'HTML'
+<x-ui::page @class(['relative flex min-h-screen w-full overflow-hidden'])>
+    <div class="relative z-10 flex min-h-screen w-full flex-col p-8">
+        <div class="m-auto flex w-full flex-col items-center">
+            @if ($this->getHeading())
+                <h1 class="text-2xl font-semibold text-slate-900 dark:text-white">{{ $this->getHeading() }}</h1>
+                @if ($this->getDescription())
+                    <p class="mt-2 text-sm text-slate-600 dark:text-slate-400">{{ $this->getDescription() }}</p>
+                @endif
+            @endif
+            @foreach ($this->getComponents() as $component)
+                @if (is_string($component))
+                    @livewire($component)
+                @else
+                    {!! $component->render() !!}
+                @endif
+            @endforeach
+            @if ($link = $this->getBackLink())
+                <a href="{{ $link['href'] }}" class="mt-6 text-sm text-slate-600 underline dark:text-slate-400">{{ $link['label'] }}</a>
+            @endif
+        </div>
+    </div>
+</x-ui::page>
+HTML;
     }
 
     protected function loginForm(): string
@@ -595,7 +691,13 @@ class LoginForm extends Form
         $livewire = $this->getLivewire();
         $validData = $this->getRawState();
 
-        $livewire->resetErrorBag('email');
+        // A streams/ui input renders its own error only for the Livewire
+        // error-bag key equal to the input's full state path, and the form
+        // prefixes each component's path with its own. A bare 'email' key
+        // therefore renders nothing on the emitted page.
+        $fieldPath = $this->getStatePath().'.email';
+
+        $livewire->resetErrorBag($fieldPath);
 
         $state = static::envState();
         $email = $state['ADMIN_EMAIL'] ?? '';
@@ -607,7 +709,7 @@ class LoginForm extends Form
             || ! hash_equals($email, (string) ($validData['email'] ?? ''))
             || ! Hash::check((string) ($validData['password'] ?? ''), $password)
         ) {
-            $livewire->addError('email', 'Those credentials do not match.');
+            $livewire->addError($fieldPath, 'Those credentials do not match.');
 
             return null;
         }
@@ -645,8 +747,18 @@ class LoginForm extends Form
 PHP;
     }
 
-    protected function loginPage(): string
+    /**
+     * The login is the page that has a way back, and only when the recipe
+     * emitted the public todos page for the frontend half: with a panel-only
+     * recipe `/` is the framework's welcome page, so the class carries no
+     * backLink at all and inherits the null the shared base declares.
+     */
+    protected function loginPage(bool $frontend): string
     {
+        $backLink = $frontend
+            ? "    protected ?array \$backLink = ['href' => '/', 'label' => 'Back to todos'];\n\n"
+            : '';
+
         return <<<'PHP'
 <?php
 
@@ -657,8 +769,13 @@ use App\Domains\Admin\Panel\Forms\LoginForm;
 
 class Login extends BasicPage
 {
-    protected static string $view = 'livewire.admin.login';
+    protected ?string $heading = 'Admin';
 
+    protected string|\Closure|null $description = 'Sign in to the Streams admin panel.';
+
+PHP
+            .$backLink
+            . <<<'PHP'
     public function boot(): void
     {
         LoginForm::register($this);
@@ -709,58 +826,6 @@ class EnsureEnvAdmin
 PHP;
     }
 
-    protected function loginLayout(): string
-    {
-        return <<<'HTML'
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="csrf-token" content="{{ csrf_token() }}">
-    <title>Admin</title>
-    {!! \Streams\Core\Support\Facades\Assets::collection('styles')->tags() !!}
-    @vite(['resources/css/app.css', 'resources/js/app.js'])
-    @livewireStyles
-</head>
-<body class="min-h-screen bg-slate-50 font-sans text-slate-900 antialiased">
-    <main class="mx-auto flex min-h-screen w-full max-w-lg flex-col px-4 py-10 sm:py-14">
-        <div class="rounded-xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
-            {!! $slot !!}
-        </div>
-
-        <p class="mt-6 text-center text-sm text-slate-500">
-            <a class="font-medium text-slate-700 underline decoration-slate-300 underline-offset-2 hover:text-slate-900 hover:decoration-slate-500" href="/">Back to todos</a>
-        </p>
-    </main>
-    @livewireScriptConfig
-    {!! \Streams\Core\Support\Facades\Assets::collection('scripts')->tags() !!}
-    @livewireScripts
-</body>
-</html>
-HTML;
-    }
-
-    protected function loginLivewireView(): string
-    {
-        return <<<'HTML'
-<div>
-    <h1 class="text-2xl font-semibold tracking-tight text-slate-900">Admin</h1>
-    <p class="mt-1 text-sm text-slate-600">Panel sign-in for the Todos demo.</p>
-
-    @error('email')
-        <p class="mt-4 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
-            {{ $message }}
-        </p>
-    @enderror
-
-    @foreach ($this->getComponents() as $component)
-        {!! $component->render() !!}
-    @endforeach
-</div>
-HTML;
-    }
-
     /**
      * @param  list<string>  $files
      * @param  list<string>  $skipped
@@ -791,8 +856,7 @@ HTML;
 Route::get('/admin/login', \App\Domains\Admin\Panel\Pages\Login::class);
 
 PHP;
-        file_put_contents($path, $contents);
-        $files[] = $path;
+        $this->put($path, $contents, $files);
     }
 
     /**
@@ -809,7 +873,6 @@ PHP;
         }
 
         $hash = password_hash('Password123123', PASSWORD_BCRYPT);
-        file_put_contents($path, "ADMIN_EMAIL=admin@todos.test\nADMIN_PASSWORD={$hash}\n");
-        $files[] = $path;
+        $this->put($path, "ADMIN_EMAIL=admin@todos.test\nADMIN_PASSWORD={$hash}\n", $files);
     }
 }

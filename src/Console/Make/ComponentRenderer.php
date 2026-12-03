@@ -189,11 +189,14 @@ PHP;
             $imports = ['Streams\\Ui\\Builders\\Forms\\Form'];
             $extends = 'Form';
             $fields = [];
+            $inputs = [];
             foreach ($node['sections'] ?? [] as $section => $data) {
                 $sectionPath = $path.'.sections.'.$section;
                 $data = $tree->has($sectionPath) ? $tree->node($sectionPath) : $data;
                 foreach ($data['fields'] ?? [] as $field) {
-                    $fields[] = '                '.var_export($field['handle'], true).',';
+                    $input = static::inputFor($field['type'] ?? null);
+                    $inputs[$input] = true;
+                    $fields[] = '                '.$input.'::make('.var_export($field['handle'], true).'),';
                 }
             }
             $fields = implode("\n", $fields);
@@ -203,11 +206,15 @@ PHP;
     {
         \$this
             ->stream({$streamName})
-            ->fields([
+            ->components([
 {$fields}
             ]);
     }
 PHP;
+
+            foreach (array_keys($inputs) as $input) {
+                $imports[] = 'Streams\\Ui\\Builders\\Inputs\\'.$input;
+            }
         }
 
         if ($body === null) {
@@ -223,6 +230,22 @@ PHP;
         $source = str_replace('public function label(): string', 'public function generatedLabel(): string', $source);
 
         return $source;
+    }
+
+    /**
+     * Input builder class for a stream field type, in `Streams\Ui\Builders\Inputs`.
+     * Only the types the SDK can name with certainty are mapped; anything else
+     * — including a missing type — renders as a text input.
+     */
+    public const INPUTS = [
+        'boolean' => 'ToggleInput',
+        'string' => 'TextInput',
+        'text' => 'TextareaInput',
+    ];
+
+    public static function inputFor(?string $type): string
+    {
+        return static::INPUTS[$type ?? ''] ?? 'TextInput';
     }
 
     public function qualified(AppTree $tree, string $path, string $type): string

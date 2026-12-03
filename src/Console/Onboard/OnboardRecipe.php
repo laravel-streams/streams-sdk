@@ -133,7 +133,7 @@ final class OnboardRecipe
             $steps[] = [
                 'id' => 'require-streams-ui',
                 'status' => 'pending-generator',
-                'note' => "Manage UI for {$this->panels} panel(s); Composer-require streams/ui separately",
+                'note' => "Manage UI for {$this->panels} panel(s); composer require streams/ui:".OnboardApplier::REQUIRE_VERSION,
             ];
         }
 
@@ -143,7 +143,7 @@ final class OnboardRecipe
                 'status' => 'pending-generator',
                 'note' => $this->discoverStreamsApi
                     ? 'Discover existing Streams API'.($this->streamsApiBaseUrl ? " at {$this->streamsApiBaseUrl}" : '').'; wire client'
-                    : 'Composer require streams/api; emit API edge',
+                    : 'composer require streams/api:'.OnboardApplier::REQUIRE_VERSION.'; emit API edge',
             ];
         }
 

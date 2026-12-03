@@ -464,9 +464,7 @@ class OnboardBootTest extends SdkTestCase
      * stage wrote from the `ComponentRenderer` map, so a field type mapped to a
      * builder class that does not exist is a fatal error inside that answer —
      * which is exactly what a string assertion on the generated file cannot see.
-     *
-     * @return string The body the mount answers with: the rendered form inside
-     *               Livewire's JSON envelope.
+     * The body carries the rendered form inside Livewire's JSON envelope.
      */
     protected function serveComponentRendererForm(string $html): string
     {

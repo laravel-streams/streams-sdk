@@ -650,7 +650,13 @@ class LoginForm extends Form
         $livewire = $this->getLivewire();
         $validData = $this->getRawState();
 
-        $livewire->resetErrorBag('email');
+        // A streams/ui input renders its own error only for the Livewire
+        // error-bag key equal to the input's full state path, and the form
+        // prefixes each component's path with its own. A bare 'email' key
+        // therefore renders nothing on the emitted page.
+        $fieldPath = $this->getStatePath().'.email';
+
+        $livewire->resetErrorBag($fieldPath);
 
         $state = static::envState();
         $email = $state['ADMIN_EMAIL'] ?? '';
@@ -662,7 +668,7 @@ class LoginForm extends Form
             || ! hash_equals($email, (string) ($validData['email'] ?? ''))
             || ! Hash::check((string) ($validData['password'] ?? ''), $password)
         ) {
-            $livewire->addError('email', 'Those credentials do not match.');
+            $livewire->addError($fieldPath, 'Those credentials do not match.');
 
             return null;
         }

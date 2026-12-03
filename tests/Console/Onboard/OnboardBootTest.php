@@ -343,7 +343,10 @@ class OnboardBootTest extends SdkTestCase
 
         $manage = $this->withSession(['env_admin' => true])->get('/admin/todos');
 
+        // The body comes first: a 500 with no output is undebuggable in CI.
         $this->assertSame(200, $manage->getStatusCode(), $this->failureOutput($manage));
+
+        $manage->assertStatus(200);
 
         $panel = $manage->getContent();
 
@@ -360,7 +363,7 @@ class OnboardBootTest extends SdkTestCase
         // field is a toggle.
         $this->assertPageContains(
             'aria-checked',
-            $this->mountGeneratedForm($panel),
+            $this->serveComponentRendererForm($panel),
             'the boolean `completed` field did not render as a ToggleInput'
         );
     }
@@ -368,7 +371,9 @@ class OnboardBootTest extends SdkTestCase
     /**
      * Rewrites the emitted `todos.actions.add` node with a recipe and builds the
      * form class from it, the same two calls `streams:make` documents: a recipe
-     * edits the tree and does not write PHP, the path on its own builds it.
+     * edits the tree and does not write PHP, the path on its own builds it. This
+     * is the `ComponentRenderer` path — `streams:livewire` is the old generator and
+     * builds nothing here.
      *
      * The emit's own form has only `title`, so the boolean field this adds is
      * what the build stage has to map to a builder class.
@@ -449,16 +454,21 @@ class OnboardBootTest extends SdkTestCase
     }
 
     /**
-     * Mounts the add action from the manage page and returns the HTML the mount
-     * answers with.
+     * Serves the form class `streams:make` just rendered, over the route the
+     * emitted application gives it.
      *
      * This is the path a real app takes: the page renders the action button, the
      * browser posts the call to the Livewire endpoint with the snapshot it was
-     * given, and the answer carries the rendered form. A field type mapped to a
-     * builder class that does not exist is a fatal error inside that answer, which
-     * is exactly what a string assertion on the generated file cannot see.
+     * given, and the answer carries the rendered form. The emitted action resolves
+     * `App\Domains\Todos\Panel\Forms\TodosActionsAddForm`, the class the build
+     * stage wrote from the `ComponentRenderer` map, so a field type mapped to a
+     * builder class that does not exist is a fatal error inside that answer —
+     * which is exactly what a string assertion on the generated file cannot see.
+     *
+     * @return string The body the mount answers with: the rendered form inside
+     *               Livewire's JSON envelope.
      */
-    protected function mountGeneratedForm(string $html): string
+    protected function serveComponentRendererForm(string $html): string
     {
         $this->assertPageMatches(
             "/mountAction\('([^']+)'\)/",

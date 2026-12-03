@@ -110,6 +110,7 @@ class StreamsOnboardRequireStepsTest extends SdkTestCase
 
         $code = Artisan::call('streams:onboard', [
             '--recipe' => $this->recipeFile(['panels' => 1, 'api' => true, 'frontend' => false]),
+            '--apply' => true,
             '--dry-run' => true,
         ]);
 

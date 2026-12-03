@@ -46,19 +46,21 @@ final class OnboardApplier
 
             if (str_starts_with($id, 'domain-') && $step['status'] === 'pending-generator') {
                 $domain = substr($id, strlen('domain-'));
-                $emit = $this->domains->emit($domain, $basePath, $force);
+                $emit = $this->domains->emit($domain, $basePath, $force, $dryRun);
 
                 $valid = $emit['validation']['valid'] ?? false;
                 $domainApplied = $valid ? $domain : null;
-                if ($valid) {
+                if ($valid && ! $dryRun) {
                     OnboardLock::record($basePath, $emit['files'] ?? []);
                 }
 
                 $results[] = [
                     'id' => $id,
-                    'status' => $valid ? 'applied' : 'failed',
+                    'status' => $valid ? ($dryRun ? 'dry-run' : 'applied') : 'failed',
                     'note' => $valid
-                        ? 'Domain plumbing written; stream source validates'
+                        ? ($dryRun
+                            ? 'Nothing written; these files would be written, and the stream source validates'
+                            : 'Domain plumbing written; stream source validates')
                         : 'Domain files written but stream source validation failed',
                     'detail' => $emit,
                 ];
@@ -81,13 +83,15 @@ final class OnboardApplier
                 }
 
                 try {
-                    $emit = $this->manageUi->emit($domain, $basePath);
-                    OnboardLock::record($basePath, array_merge($emit['tree_files'] ?? [], $emit['php_files'] ?? []));
+                    $emit = $this->manageUi->emit($domain, $basePath, $dryRun);
+                    if (! $dryRun) {
+                        OnboardLock::record($basePath, array_merge($emit['tree_files'] ?? [], $emit['php_files'] ?? []));
+                    }
 
                     $results[] = [
                         'id' => 'manage-ui-'.$domain,
-                        'status' => 'applied',
-                        'note' => 'Manage UI tree + Panel PHP emitted',
+                        'status' => $dryRun ? 'dry-run' : 'applied',
+                        'note' => $emit['note'] ?? 'Manage UI tree + Panel PHP emitted',
                         'detail' => $emit,
                     ];
                 } catch (\Throwable $e) {
@@ -129,9 +133,11 @@ final class OnboardApplier
             $streams[] = \Illuminate\Support\Str::snake($recipe->sampleDomain);
             foreach (['Categories', 'Tags'] as $extra) {
                 if ($recipe->sampleDomain === 'Todos') {
-                    $emit = $this->domains->emit($extra, $basePath, $force);
+                    $emit = $this->domains->emit($extra, $basePath, $force, $dryRun);
                     if ($emit['validation']['valid'] ?? false) {
-                        OnboardLock::record($basePath, $emit['files'] ?? []);
+                        if (! $dryRun) {
+                            OnboardLock::record($basePath, $emit['files'] ?? []);
+                        }
                         $streams[] = \Illuminate\Support\Str::snake($extra);
                     }
                 }
@@ -146,11 +152,14 @@ final class OnboardApplier
             'env-admin',
             $streams,
             $force,
+            $dryRun,
         );
-        OnboardLock::record($basePath, $surfaces['files'] ?? []);
+        if (! $dryRun) {
+            OnboardLock::record($basePath, $surfaces['files'] ?? []);
+        }
         $results[] = [
             'id' => 'surfaces',
-            'status' => 'applied',
+            'status' => $dryRun ? 'dry-run' : 'applied',
             'note' => 'API provider, public page, panel base, and env-admin login when those options are on',
             'detail' => $surfaces,
         ];

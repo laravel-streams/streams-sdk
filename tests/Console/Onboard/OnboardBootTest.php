@@ -357,20 +357,36 @@ class OnboardBootTest extends SdkTestCase
             $html,
             'the login page renders no description under its heading'
         );
-        $this->assertPageContains(
-            'Back to todos',
-            $html,
-            'the signed-out page offers no way back to the todos page'
-        );
+
+        // The way back to the todos page is the frontend's own: only the recipe
+        // that emitted the public page has somewhere that anchor should point,
+        // and for the panel-only recipe `/` is the framework's welcome page.
+        if ($recipe->frontend) {
+            $this->assertPageContains(
+                'Back to todos',
+                $html,
+                'the signed-out page offers no way back to the todos page'
+            );
+        } else {
+            $this->assertStringNotContainsString(
+                'Back to todos',
+                $html,
+                'a recipe with no frontend links to a todos page it never emitted'
+            );
+        }
 
         $column = strpos($html, 'm-auto flex w-full flex-col items-center');
         $heading = strpos($html, 'Admin</h1>');
         $field = strpos($html, 'id="'.self::FORM_PATH.'.email"');
-        $link = strpos($html, 'Back to todos');
 
         $this->assertGreaterThan($column, $heading, 'the heading is not drawn inside the centered column');
         $this->assertLessThan($field, $heading, 'the heading is not drawn above the login form');
-        $this->assertGreaterThan($field, $link, 'the link back to the todos page is not drawn under the form');
+
+        if ($recipe->frontend) {
+            $link = strpos($html, 'Back to todos');
+
+            $this->assertGreaterThan($field, $link, 'the link back to the todos page is not drawn under the form');
+        }
 
         // The entry the panel reads has to be on disk before the first signed-in
         // request: `withTableEntry` appends, and the manage page asserts a table

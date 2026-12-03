@@ -304,15 +304,45 @@ class SurfaceEmitterTest extends SdkTestCase
             'The heading block is drawn above the component loop.'
         );
 
-        // The signed-out page reaches the public todos page through this link,
-        // which the old login view had and the shell did not.
-        $this->assertStringContainsString('Back to todos', $html);
+        // The link back to the public todos page belongs to the frontend
+        // surface, and this recipe has none: `/` is the welcome page here, so
+        // the shared shell emits no anchor for it.
+        $this->assertStringNotContainsString('Back to todos', $html);
 
         // The reference shell is the page itself: no narrow card of its own,
         // and no second layout around the page component.
         $this->assertStringNotContainsString('max-w-lg', $html);
         $this->assertStringNotContainsString('rounded-xl', $html);
         $this->assertStringNotContainsString('<x-ui::card', $html);
+    }
+
+    /**
+     * The other half of the same shell: a recipe that did emit the public todos
+     * page keeps the link the signed-out page reaches it through. The flag is
+     * the only difference between this and the panel-only case above.
+     */
+    public function test_the_basic_page_shell_links_back_to_todos_for_a_recipe_with_a_frontend(): void
+    {
+        $result = (new SurfaceEmitter)->emit($this->root, true, true, true, 'env-admin', ['todos']);
+
+        $view = $this->root.'/resources/views/livewire/app/basic-page.blade.php';
+
+        $this->assertContains($view, $result['files']);
+        $this->assertFileExists($view);
+
+        $html = (string) file_get_contents($view);
+
+        $this->assertStringContainsString('<a href="/"', $html);
+        $this->assertStringContainsString('Back to todos', $html);
+        // The link still sits under the component loop, and the shell around it
+        // is the one the panel-only recipe emits.
+        $this->assertLessThan(
+            strpos($html, 'Back to todos'),
+            strpos($html, '@endforeach'),
+            'the link back to the todos page is not drawn under the component loop'
+        );
+        $this->assertStringContainsString('@foreach ($this->getComponents() as $component)', $html);
+        $this->assertStringNotContainsString('__BACK_TO_TODOS__', $html);
     }
 
     /**

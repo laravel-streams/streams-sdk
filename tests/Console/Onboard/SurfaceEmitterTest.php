@@ -229,6 +229,7 @@ class SurfaceEmitterTest extends SdkTestCase
         $html = (string) file_get_contents($view);
 
         $this->assertStringContainsString('<x-ui::page @class([', $html);
+        $this->assertStringContainsString('relative flex min-h-screen w-full', $html);
         $this->assertStringContainsString('m-auto flex w-full flex-col items-center', $html);
         $this->assertStringContainsString('@foreach ($this->getComponents() as $component)', $html);
         $this->assertStringContainsString('@if (is_string($component))', $html);

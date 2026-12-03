@@ -910,7 +910,7 @@ class OnboardBootTest extends SdkTestCase
 
     protected function scratchRoot(): string
     {
-        $root = sys_get_temp_dir().'/streams-sdk-boot-'.uniqid('', true);
+        $root = $this->testTemp().'/streams-sdk-boot-'.uniqid('', true);
         mkdir($root.'/routes', 0777, true);
         mkdir($root.'/storage/framework/views', 0777, true);
         mkdir($root.'/storage/framework/sessions', 0777, true);

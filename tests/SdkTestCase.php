@@ -222,6 +222,21 @@ abstract class SdkTestCase extends TestbenchTestCase
         parent::tearDown();
     }
 
+    /**
+     * The base directory the suite builds its scratch trees under.
+     *
+     * A test appends its own unique segment (a generated application, a built
+     * component) rather than writing straight into the system temp, so the trees
+     * built through this helper sit together under one name instead of scattered
+     * beside every other temp entry. Nothing is created or removed here: the
+     * caller's own recursive `mkdir()` makes the directory it needs, parents
+     * included, and each test still deletes what it built inside its own teardown.
+     */
+    protected function testTemp(): string
+    {
+        return sys_get_temp_dir().'/streams-sdk-tests';
+    }
+
     protected function copyDirectory(string $from, string $to): void
     {
         mkdir($to, 0777, true);

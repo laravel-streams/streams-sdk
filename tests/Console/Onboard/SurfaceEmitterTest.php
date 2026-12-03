@@ -234,6 +234,13 @@ class SurfaceEmitterTest extends SdkTestCase
         $this->assertStringContainsString('public function getComponents(): array', $php);
         $this->assertStringContainsString('return [];', $php);
 
+        // The heading is optional: a page that says nothing about it gets
+        // nothing, which is how the other standalone pages keep rendering the
+        // way they did, and the shell reads it through the accessor.
+        $this->assertStringContainsString('protected ?string $heading = null;', $php);
+        $this->assertStringContainsString('public function getHeading(): ?string', $php);
+        $this->assertStringContainsString('return $this->heading;', $php);
+
         $this->assertStringNotContainsString('extends Component', $php);
         $this->assertStringNotContainsString('Livewire\Component', $php);
         // The Page base owns the layout and the render, so the app class does not.
@@ -244,6 +251,14 @@ class SurfaceEmitterTest extends SdkTestCase
         $login = (string) file_get_contents($this->root.'/app/Domains/Admin/Panel/Pages/Login.php');
         $this->assertStringContainsString('class Login extends BasicPage', $login);
         $this->assertStringContainsString('public function getComponents(): array', $login);
+        // The shell draws this heading, with the login copy below it, above the
+        // form: the page names itself instead of opening as two bare inputs.
+        $this->assertStringContainsString("protected ?string \$heading = 'Admin';", $login);
+        // The description is the one the Page base already carries, so the page
+        // restates it in that trait's own type rather than adding a second
+        // property the base class would reject.
+        $this->assertStringContainsString('protected string|\Closure|null $description', $login);
+        $this->assertStringContainsString("= 'Sign in to the Streams admin panel.';", $login);
         // It renders the base page's shell rather than a view of its own.
         $this->assertStringNotContainsString('$view', $login);
         $this->assertStringNotContainsString('livewire.admin.login', $login);
@@ -275,11 +290,29 @@ class SurfaceEmitterTest extends SdkTestCase
         $this->assertStringContainsString('{!! $component->render() !!}', $html);
         $this->assertStringContainsString('</x-ui::page>', $html);
 
-        // The reference shell is the page itself: no narrow card of its own, and
-        // no footer link the panel page does not have.
+        // A page that sets a heading gets it, with its description, above the
+        // components: the heading block opens inside the centered column and
+        // closes before the loop, so the login reads as a page and not as a
+        // bare form.
+        $this->assertStringContainsString('@if ($this->getHeading())', $html);
+        $this->assertStringContainsString('<h1', $html);
+        $this->assertStringContainsString('{{ $this->getHeading() }}', $html);
+        $this->assertStringContainsString('{{ $this->getDescription() }}', $html);
+        $this->assertLessThan(
+            strpos($html, '@foreach ($this->getComponents() as $component)'),
+            strpos($html, '<h1'),
+            'The heading block is drawn above the component loop.'
+        );
+
+        // The signed-out page reaches the public todos page through this link,
+        // which the old login view had and the shell did not.
+        $this->assertStringContainsString('Back to todos', $html);
+
+        // The reference shell is the page itself: no narrow card of its own,
+        // and no second layout around the page component.
         $this->assertStringNotContainsString('max-w-lg', $html);
         $this->assertStringNotContainsString('rounded-xl', $html);
-        $this->assertStringNotContainsString('Back to todos', $html);
+        $this->assertStringNotContainsString('<x-ui::card', $html);
     }
 
     /**

@@ -549,11 +549,24 @@ abstract class BasicPage extends Page
     protected static string $view = 'livewire.app.basic-page';
 
     /**
+     * Heading drawn above the page's components inside the centered column.
+     * Every page but the login leaves it null, and the shell then renders the
+     * way it did before. The description below it is the one the Page base
+     * already carries.
+     */
+    protected ?string $heading = null;
+
+    /**
      * Pages override this to render their forms, tables and actions.
      */
     public function getComponents(): array
     {
         return [];
+    }
+
+    public function getHeading(): ?string
+    {
+        return $this->heading;
     }
 }
 
@@ -573,6 +586,12 @@ PHP;
 <x-ui::page @class(['relative flex min-h-screen w-full overflow-hidden'])>
     <div class="relative z-10 flex min-h-screen w-full flex-col p-8">
         <div class="m-auto flex w-full flex-col items-center">
+            @if ($this->getHeading())
+                <h1 class="text-2xl font-semibold text-slate-900 dark:text-white">{{ $this->getHeading() }}</h1>
+                @if ($this->getDescription())
+                    <p class="mt-2 text-sm text-slate-600 dark:text-slate-400">{{ $this->getDescription() }}</p>
+                @endif
+            @endif
             @foreach ($this->getComponents() as $component)
                 @if (is_string($component))
                     @livewire($component)
@@ -580,6 +599,7 @@ PHP;
                     {!! $component->render() !!}
                 @endif
             @endforeach
+            <a href="/" class="mt-6 text-sm text-slate-600 underline dark:text-slate-400">Back to todos</a>
         </div>
     </div>
 </x-ui::page>
@@ -718,6 +738,10 @@ use App\Domains\Admin\Panel\Forms\LoginForm;
 
 class Login extends BasicPage
 {
+    protected ?string $heading = 'Admin';
+
+    protected string|\Closure|null $description = 'Sign in to the Streams admin panel.';
+
     public function boot(): void
     {
         LoginForm::register($this);

@@ -345,6 +345,33 @@ class OnboardBootTest extends SdkTestCase
         // component with the centered container the login form sits in.
         $this->assertStringContainsString('m-auto flex w-full flex-col items-center', $html);
 
+        // The page names itself before the form a person came to fill: the
+        // heading and description the reference login had, and the link back to
+        // the public todos page. The field's own id is the form's markup, and
+        // the page component's root div carries `wire:snapshot` ahead of all of
+        // it, so the order of these three says the shell draws the copy in the
+        // column the form sits in, ahead of it, rather than as a second block.
+        $this->assertPageContains('Admin</h1>', $html, 'the login page renders no heading');
+        $this->assertPageContains(
+            'Sign in to the Streams admin panel.',
+            $html,
+            'the login page renders no description under its heading'
+        );
+        $this->assertPageContains(
+            'Back to todos',
+            $html,
+            'the signed-out page offers no way back to the todos page'
+        );
+
+        $column = strpos($html, 'm-auto flex w-full flex-col items-center');
+        $heading = strpos($html, 'Admin</h1>');
+        $field = strpos($html, 'id="'.self::FORM_PATH.'.email"');
+        $link = strpos($html, 'Back to todos');
+
+        $this->assertGreaterThan($column, $heading, 'the heading is not drawn inside the centered column');
+        $this->assertLessThan($field, $heading, 'the heading is not drawn above the login form');
+        $this->assertGreaterThan($field, $link, 'the link back to the todos page is not drawn under the form');
+
         // The entry the panel reads has to be on disk before the first signed-in
         // request: `withTableEntry` appends, and the manage page asserts a table
         // of exactly one.

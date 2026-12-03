@@ -29,7 +29,13 @@ use Streams\Ui\UiServiceProvider;
  * component (404 on /livewire/update), and the layout carried
  * `@livewireScriptConfig` next to `@livewireScripts` so Livewire booted twice.
  * None of those are visible from a string assertion; all of them are visible
- * from one request.
+ * from one request. Nor is a sign-in: the panel page only renders once the
+ * form's `attempt()` has run over `/livewire/update` and the guard it calls
+ * there has accepted the credentials, so the two recipes here submit the form
+ * the way a browser does — one request with the seeded password, one with the
+ * wrong one and then one from an address the app has never heard of — and read
+ * the panel behind the login with nothing but the session cookie that response
+ * handed back.
  *
  * The application is built by `OnboardApplier` — the same object `streams:onboard
  * --apply` runs — rather than by calling the emitters by hand, so what boots here
@@ -39,6 +45,25 @@ use Streams\Ui\UiServiceProvider;
  */
 class OnboardBootTest extends SdkTestCase
 {
+    /**
+     * The credentials `seedEnvState` writes into the emitted `.env.state`: this
+     * email in plain text, and a bcrypt hash of this password. They are the only
+     * thing the login form's `attempt()` compares a submitted pair against, so a
+     * change to the emitter shows up here as a failing sign-in.
+     */
+    private const ADMIN_EMAIL = 'admin@todos.test';
+
+    private const ADMIN_PASSWORD = 'Password123123';
+
+    /**
+     * The state path the emitted login form's inputs are rendered under.
+     *
+     * A form object is stored as one Livewire property, so every input on the
+     * page, and every error the field template can draw, sits below the form's
+     * own name rather than at the top of the component's state.
+     */
+    private const FORM_PATH = 'data.login-form';
+
     protected string $root = '';
 
     protected OnboardApplier $applier;
@@ -150,6 +175,18 @@ class OnboardBootTest extends SdkTestCase
         parent::getEnvironmentSetUp($app);
 
         $app['config']->set('view.compiled', $this->root.'/storage/framework/views');
+
+        // The sign-in has to outlive the request that performed it: `attempt()`
+        // writes the admin flag with `session()` and the panel request that
+        // follows is a separate request. Testbench's own driver is `array`, a
+        // store that exists only for the request that made it, so the emitted
+        // application gets the file driver a real install ships, saving inside
+        // the scratch root. Neither driver proves much on its own here, because
+        // one test process hands every request the same store instance: the
+        // assertions below read the record the driver wrote under that root,
+        // which is what a browser's next request actually carries.
+        $app['config']->set('session.driver', 'file');
+        $app['config']->set('session.files', $this->root.'/storage/framework/sessions');
     }
 
     protected function setUp(): void
@@ -157,13 +194,6 @@ class OnboardBootTest extends SdkTestCase
         $this->root = $this->scratchRoot();
 
         parent::setUp();
-
-        // The panel renders its builder assets inline through Streams' asset
-        // manager, which reads them from `vendor/streams/...` under the base
-        // path — the way they sit in a real application. Testbench's skeleton has
-        // no vendor directory, so point it at the installed packages instead of
-        // letting the panel layout fatal on a missing file.
-        $this->linkVendor();
 
         // Built after the application exists: the emitter the applier defaults to
         // reads the build config through the container in its constructor.
@@ -227,7 +257,7 @@ class OnboardBootTest extends SdkTestCase
     }
 
     #[DataProvider('recipes')]
-    public function test_the_applied_app_boots_and_serves_the_panel_over_http(OnboardRecipe $recipe): void
+    public function test_the_applied_app_boots_and_serves_the_panel_over_http(OnboardRecipe $recipe, string $password): void
     {
         $this->recipe = $recipe;
 
@@ -254,6 +284,22 @@ class OnboardBootTest extends SdkTestCase
 
         $this->appEmitted = true;
         $this->refreshApplication();
+
+        // The emitted tree is the application under test, but the container the
+        // harness booted still answers `base_path()` with the Testbench
+        // skeleton. The emitted `LoginForm::envState()` reads the operator
+        // credentials from `base_path('.env.state')`, and the panel keeps its
+        // state in the application's own storage, so the running application
+        // has to answer from the scratch root the way the emitted app does.
+        $this->app->setBasePath($this->root);
+
+        // The panel renders its builder assets inline through Streams' asset
+        // manager, which reads them from `vendor/streams/...` under the base
+        // path — the way they sit in a real application. Testbench's skeleton has
+        // no vendor directory, so put a symlink to the installed packages under
+        // the scratch root, and after the base path moves so it lands where the
+        // panel asks for it instead of where the harness started.
+        $this->linkVendor();
 
         // The emitted public page keeps the `@vite` directives a real app's
         // build pipeline resolves; this application has no manifest.
@@ -299,24 +345,46 @@ class OnboardBootTest extends SdkTestCase
         // component with the centered container the login form sits in.
         $this->assertStringContainsString('m-auto flex w-full flex-col items-center', $html);
 
-        // 4. The login page is reachable as a Livewire component over the
-        // update endpoint. An unregistered component is a 404 and a missing
-        // session is a 419; the provider registers it, so it is a 200.
+        // The entry the panel reads has to be on disk before the first signed-in
+        // request: `withTableEntry` appends, and the manage page asserts a table
+        // of exactly one.
+        $this->withTableEntry('todos', ['title' => 'Ship the boot test']);
+
+        // 4. The sign-in, over the endpoint the browser posts to. `attempt()` is
+        // the only place the admin session is written, so this request is what
+        // proves the panel is reachable: an update that calls nothing, or a
+        // session the test seeds itself, would prove nothing at all. One recipe
+        // submits the credentials the emit wrote to `.env.state`, the other gets
+        // the password wrong and then an address nobody has, so every way the
+        // credentials check answers is shown from the page a person looks at.
         [$name, $id, $snapshot, $raw] = $this->snapshotFrom($html);
 
         // Livewire v3's endpoint contract: the snapshot goes back verbatim (its
         // checksum is an HMAC over that exact text) next to the pending updates
         // and calls. Anything else is answered with a 404, not a 422.
-        $update = $this->withSession(['_token' => $token = 'onboard-boot-token'])
-            ->post('/livewire/update', [
-                'components' => [[
-                    'snapshot' => $raw,
-                    'updates' => [],
-                    'calls' => [],
+        //
+        // The two inputs are written to the state paths the page renders them
+        // under — the form's own prefix, `data.login-form`, then the field — and
+        // the call is the handler the emitted form's `wire:submit.prevent` binds.
+        $payload = [
+            'components' => [[
+                'snapshot' => $raw,
+                'updates' => [
+                    self::FORM_PATH.'.email' => self::ADMIN_EMAIL,
+                    self::FORM_PATH.'.password' => $password,
+                ],
+                'calls' => [[
+                    'class' => '',
+                    'method' => 'handleForm',
+                    'params' => ['login-form', 'attempt'],
                 ]],
-                'path' => $snapshot['memo']['path'] ?? 'admin/login',
-                'method' => $snapshot['memo']['method'] ?? 'GET',
-            ], [
+            ]],
+            'path' => $snapshot['memo']['path'] ?? 'admin/login',
+            'method' => $snapshot['memo']['method'] ?? 'GET',
+        ];
+
+        $update = $this->withSession(['_token' => $token = 'onboard-boot-token'])
+            ->post('/livewire/update', $payload, [
                 'X-Livewire' => 'true',
                 'X-CSRF-TOKEN' => $token,
             ]);
@@ -327,6 +395,140 @@ class OnboardBootTest extends SdkTestCase
             $this->failureOutput($update)."\nsnapshot: ".json_encode([$name, $id, $snapshot['memo'] ?? null])
         );
 
+        $signedIn = $password === self::ADMIN_PASSWORD;
+
+        if ($signedIn) {
+            // Accepted credentials hand the browser to the panel. A Livewire
+            // request cannot answer with a 302, so `$livewire->redirect('/admin')`
+            // in `attempt()` comes back as the redirect effect the script follows.
+            $this->assertSame(
+                '/admin',
+                $update->json('components.0.effects.redirect'),
+                'the sign-in did not redirect to the panel: '.$this->failureOutput($update)
+            );
+
+            // and the flag the panel's gate reads came out of the credentials
+            // check. It has to be in the record the driver wrote under the
+            // application root, not only in the store instance that served the
+            // sign-in: in one test process every request is handed that same
+            // instance, so only the bytes on disk belong to the next request.
+            $this->assertTrue(
+                (bool) $this->app['session']->get('env_admin'),
+                'the accepted sign-in wrote no panel flag to the session'
+            );
+
+            $persisted = $this->persistedSession();
+
+            $this->assertContains(
+                true,
+                array_column($persisted, 'env_admin'),
+                'the accepted sign-in left no panel flag in a session record under the '
+                .'application root: '.json_encode([
+                    'driver' => $this->app['config']->get('session.driver'),
+                    'path' => $this->app['config']->get('session.files'),
+                    'records' => $persisted,
+                ], JSON_UNESCAPED_SLASHES)
+            );
+        } else {
+            // Turned away, and told so on the field the page renders. A Livewire
+            // answer for a form object carries the field's re-rendered markup
+            // rather than an errors map, and the field template only draws
+            // `<p data-validation-error>` when the component holds an error at
+            // that input's own state path. So the proof is the section of HTML
+            // between the two inputs: an error filed under a bare `email`, or
+            // shown as a notification, leaves that section empty, and a substring
+            // search over the whole body cannot tell the two apart.
+            $field = $this->sectionBetween(
+                (string) $update->json('components.0.effects.html'),
+                'id="'.self::FORM_PATH.'.email"',
+                'id="'.self::FORM_PATH.'.password"',
+            );
+
+            $this->assertMatchesRegularExpression(
+                '/data-validation-error[^>]*>\s*Those credentials do not match\./',
+                $field,
+                'the login form did not show the credentials error on the email field: '
+                .json_encode(['email_field' => $field], JSON_UNESCAPED_SLASHES)
+            );
+
+            // And that error has to be the answer to the credentials this payload
+            // sent, not to a form that was never filled in. The endpoint returns
+            // the component's new state, and the two values have to be inside the
+            // object the page addresses as `login-form` — Livewire pairs each value
+            // with its own metadata, hence the optional bracket, and the negated
+            // classes keep the match inside that object. An update written to
+            // `data.email` lands next to the form instead of in it, and is turned
+            // away here as well as by the redirect above.
+            $state = $update->json('components.0.snapshot');
+            $state = is_string($state) ? $state : (string) json_encode($state);
+
+            $this->assertMatchesRegularExpression(
+                '/"login-form":\[?\{[^{}]*"email":"'.preg_quote(self::ADMIN_EMAIL, '/').
+                '"[^{}]*"password":"'.preg_quote($password, '/').'"[^{}]*\}/',
+                $state,
+                'the credentials never reached the sign-in form: '.substr($state, 0, 600)
+            );
+
+            // The same answer for an address the state file never heard of. One
+            // recipe's password is wrong, so on its own this case says nothing
+            // about the unknown-email side of the same check, and that is the side
+            // where an enumeration leak would be: the page has to render the same
+            // sentence on the same field. The state this failed attempt came back
+            // with goes straight back to the endpoint, as the browser would.
+            $unknown = $this->withSession(['_token' => $token])
+                ->post('/livewire/update', [
+                    'components' => [[
+                        'snapshot' => $state,
+                        'updates' => [
+                            self::FORM_PATH.'.email' => 'nobody@todos.test',
+                            self::FORM_PATH.'.password' => self::ADMIN_PASSWORD,
+                        ],
+                        'calls' => [[
+                            'class' => '',
+                            'method' => 'handleForm',
+                            'params' => ['login-form', 'attempt'],
+                        ]],
+                    ]],
+                    'path' => $snapshot['memo']['path'] ?? 'admin/login',
+                    'method' => $snapshot['memo']['method'] ?? 'GET',
+                ], [
+                    'X-Livewire' => 'true',
+                    'X-CSRF-TOKEN' => $token,
+                ]);
+
+            $this->assertSame(200, $unknown->getStatusCode(), $this->failureOutput($unknown));
+
+            $unknownField = $this->sectionBetween(
+                (string) $unknown->json('components.0.effects.html'),
+                'id="'.self::FORM_PATH.'.email"',
+                'id="'.self::FORM_PATH.'.password"',
+            );
+
+            $this->assertMatchesRegularExpression(
+                '/data-validation-error[^>]*>\s*Those credentials do not match\./',
+                $unknownField,
+                'an address the state file does not know was not answered with the same '
+                .'error on the email field: '.json_encode(['email_field' => $unknownField], JSON_UNESCAPED_SLASHES)
+            );
+
+            // Nothing was signed in: the gate still turns this browser around,
+            // and that turnaround is the gate's own answer, not a session this
+            // test seeded. The flag `attempt()` writes on success is absent from
+            // every record the driver saved under the application root, which is
+            // what this browser would carry into its next request.
+            $guest = $this->get('/admin/todos');
+
+            $this->assertSame(302, $guest->getStatusCode(), $this->failureOutput($guest));
+            $this->assertSame('http://localhost/admin/login', $guest->headers->get('Location'));
+
+            $this->assertNotContains(
+                true,
+                array_column($this->persistedSession(), 'env_admin'),
+                'the failed sign-in still handed out the panel flag: '
+                .json_encode($this->persistedSession())
+            );
+        }
+
         // 5. The add action's form the emit wrote has one field. A recipe rewrites
         // that node with the stream's boolean field and the build stage renders
         // the form class from it. This runs before the manage page is requested:
@@ -334,14 +536,18 @@ class OnboardBootTest extends SdkTestCase
         // file is never read a second time.
         $this->regenerateAddForm();
 
-        // 6. The manage page the recipe emitted renders in full for a signed-in
-        // admin: the PanelPage shell, the table and the add action all have to
-        // resolve through the emitted resource. It used to be a 404 (pages were
-        // registered by glob) and then a 500, and `assertNotSame(404, ...)` was
-        // green for both.
-        $this->withTableEntry('todos', ['title' => 'Ship the boot test']);
-
-        $manage = $this->withSession(['env_admin' => true])->get('/admin/todos');
+        // 6. The manage page the recipe emitted renders in full: the PanelPage
+        // shell, the table and the add action all have to resolve through the
+        // emitted resource. It used to be a 404 (pages were registered by glob)
+        // and then a 500, and `assertNotSame(404, ...)` was green for both. This
+        // is also the proof the sign-in worked: the session `attempt()` wrote is
+        // what the panel's gate reads here, and the guest answer is the 302
+        // asserted above. The case that was turned away leaves no session behind,
+        // so it opens the gate by hand to reach the page at all; the signed-in one
+        // must not, or the test would pass whether or not the login worked.
+        $manage = $signedIn
+            ? $this->get('/admin/todos')
+            : $this->withSession(['env_admin' => true])->get('/admin/todos');
 
         // The body comes first: a 500 with no output is undebuggable in CI.
         $this->assertSame(200, $manage->getStatusCode(), $this->failureOutput($manage));
@@ -517,27 +723,39 @@ class OnboardBootTest extends SdkTestCase
     }
 
     /**
-     * The two recipes an onboard run answers with today: the defaults a `laravel
-     * new` application takes, and everything on. Both have to boot.
+     * The two recipes an onboard run answers with today — what each one applies is
+     * in the name — each with the password that case's browser types into the
+     * login form. One of them is the hash in `.env.state` answers, the other is
+     * not, so the suite sees both halves of the credentials check.
      *
-     * @return array<string, array{0: OnboardRecipe}>
+     * @return array<string, array{0: OnboardRecipe, 1: string}>
      */
     public static function recipes(): array
     {
         return [
-            'default recipe' => [OnboardRecipe::fromArray([
-                'surface' => 'laravel',
-                'panels' => 1,
-                'api' => false,
-                'sample_domain' => 'Todos',
-            ])],
-            'kitchen sink' => [OnboardRecipe::fromArray([
-                'surface' => 'laravel',
-                'panels' => 1,
-                'api' => true,
-                'frontend' => true,
-                'sample_domain' => 'Todos',
-            ])],
+            'laravel surface, one panel, no api, no frontend' => [
+                OnboardRecipe::fromArray([
+                    'surface' => 'laravel',
+                    'panels' => 1,
+                    'api' => false,
+                    'sample_domain' => 'Todos',
+                ]),
+                self::ADMIN_PASSWORD,
+            ],
+            // Multi-tenancy is in here like the rest of it: the recipe answers
+            // with a pending generator step for tenant resolvers, and that has to
+            // survive the apply and the boot too.
+            'laravel surface, one panel, api, frontend, multi-tenancy' => [
+                OnboardRecipe::fromArray([
+                    'surface' => 'laravel',
+                    'panels' => 1,
+                    'api' => true,
+                    'frontend' => true,
+                    'multi_tenancy' => true,
+                    'sample_domain' => 'Todos',
+                ]),
+                'NotThePassword123',
+            ],
         ];
     }
 
@@ -577,6 +795,53 @@ class OnboardBootTest extends SdkTestCase
         $content = strip_tags((string) $response->getContent());
 
         return 'HTTP '.$response->getStatusCode().' '.substr(trim(preg_replace('/\s+/', ' ', $content) ?: ''), 0, 400);
+    }
+
+    /**
+     * The slice of rendered markup between two markers, as the browser sees it.
+     *
+     * Lets a test ask about one field's own markup. A message anywhere in the
+     * response is not the same thing as a message the field template drew for
+     * that input's state path, and only the second one is what a person operating
+     * the panel reads.
+     */
+    protected function sectionBetween(string $haystack, string $from, string $to): string
+    {
+        $start = strpos($haystack, $from);
+        $end = $start === false ? false : strpos($haystack, $to, $start);
+
+        if ($start === false || $end === false) {
+            return '';
+        }
+
+        return trim(substr($haystack, $start, $end - $start));
+    }
+
+    /**
+     * The session records the file driver has saved under the application root.
+     *
+     * This is what a browser carries into its next request, and so the only
+     * session state that proves a sign-in worked: the container hands every
+     * request in one test process the same store instance, which would keep a
+     * flag whatever the driver and whatever the disk holds. The file store
+     * writes each session with `serialize()` of its own array, so what comes
+     * back is the driver's own record rather than anything parsed here.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    protected function persistedSession(): array
+    {
+        $records = [];
+
+        foreach ((array) glob($this->app['config']->get('session.files').'/*') as $file) {
+            $decoded = is_file($file) ? @unserialize((string) file_get_contents($file)) : false;
+
+            if (is_array($decoded)) {
+                $records[] = $decoded;
+            }
+        }
+
+        return $records;
     }
 
     /**
@@ -621,6 +886,10 @@ class OnboardBootTest extends SdkTestCase
         $root = sys_get_temp_dir().'/streams-sdk-boot-'.uniqid('', true);
         mkdir($root.'/routes', 0777, true);
         mkdir($root.'/storage/framework/views', 0777, true);
+        mkdir($root.'/storage/framework/sessions', 0777, true);
+        // The base path moves to this root below, so the app's own log file has
+        // somewhere to go when a request writes one.
+        mkdir($root.'/storage/logs', 0777, true);
 
         // The app root a `laravel new` application has before the first emit: the
         // welcome route the emitter re-points at the public page, the base
@@ -658,10 +927,18 @@ class OnboardBootTest extends SdkTestCase
         );
 
         // Without a manifest the require steps are skipped as "no composer.json",
-        // and the Process fake would never be exercised.
+        // and the Process fake would never be exercised. The autoload block is
+        // the one a `laravel new` application ships with: Laravel reads the
+        // `App\` prefix back out of it to detect the application namespace when
+        // the app below boots from this root.
         file_put_contents(
             $root.'/composer.json',
-            "{\n    \"name\": \"acme/boot-scratch\",\n    \"require\": {\n        \"php\": \"^8.3\"\n    }\n}\n"
+            "{\n    \"name\": \"acme/boot-scratch\",\n    \"require\": {\n        \"php\": \"^8.3\"\n    },\n"
+           ."    \"autoload\": {\n        \"psr-4\": {\n"
+           ."            \"App\\\\\": \"app/\",\n"
+           ."            \"Database\\\\Factories\\\\\": \"database/factories/\",\n"
+           ."            \"Database\\\\Seeders\\\\\": \"database/seeders/\"\n"
+           ."        }\n    }\n}\n"
         );
 
         return $root;

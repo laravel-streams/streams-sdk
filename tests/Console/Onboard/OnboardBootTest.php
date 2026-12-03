@@ -29,7 +29,12 @@ use Streams\Ui\UiServiceProvider;
  * component (404 on /livewire/update), and the layout carried
  * `@livewireScriptConfig` next to `@livewireScripts` so Livewire booted twice.
  * None of those are visible from a string assertion; all of them are visible
- * from one request.
+ * from one request. Nor is a sign-in: the panel page only renders once the
+ * form's `attempt()` has run over `/livewire/update` and the guard it calls
+ * there has accepted the credentials, so the two recipes here submit the form
+ * the way a browser does — one request with the seeded password, one with the
+ * wrong one — and read the panel behind the login with nothing but the session
+ * cookie that response handed back.
  *
  * The application is built by `OnboardApplier` — the same object `streams:onboard
  * --apply` runs — rather than by calling the emitters by hand, so what boots here

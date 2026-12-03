@@ -75,7 +75,7 @@ final class SurfaceEmitter
 
         if ($panel && $auth === 'env-admin') {
             $this->write($base.'/app/Livewire/BasicPage.php', $this->basicPage(), $force, $files, $skipped);
-            $this->write($base.'/resources/views/livewire/app/basic-page.blade.php', $this->basicPageView(), $force, $files, $skipped);
+            $this->write($base.'/resources/views/livewire/app/basic-page.blade.php', $this->basicPageView($frontend), $force, $files, $skipped);
             $this->write($base.'/app/Domains/Admin/Panel/Forms/LoginForm.php', $this->loginForm(), $force, $files, $skipped);
             $this->write($base.'/app/Domains/Admin/Panel/Pages/Login.php', $this->loginPage(), $force, $files, $skipped);
             $this->write($base.'/app/Http/Middleware/EnsureEnvAdmin.php', $this->middleware(), $force, $files, $skipped);
@@ -579,10 +579,24 @@ PHP;
      * the app's own decoration in the reference app, not part of the shell).
      * A page's components are either Livewire class names or built components,
      * so the shell renders each half its own way.
+     *
+     * The link back to the todos page belongs to the frontend surface, so it is
+     * the recipe that decides it and not the shared shell: with a panel-only
+     * recipe `$frontend` is false, `/` is the framework's welcome page, and an
+     * anchor there on every standalone page would promise a todos page that was
+     * never emitted. It is chosen here, at build time, because the emitted app
+     * has nothing to ask at render time — no frontend, no todos route.
      */
-    protected function basicPageView(): string
+    protected function basicPageView(bool $hasPublicTodos): string
     {
-        return <<<'HTML'
+        $backToTodos = $hasPublicTodos
+            ? '            <a href="/" class="mt-6 text-sm text-slate-600 underline dark:text-slate-400">Back to todos</a>'."\n"
+            : '';
+
+        return str_replace(
+            '__BACK_TO_TODOS__',
+            $backToTodos,
+            <<<'HTML'
 <x-ui::page @class(['relative flex min-h-screen w-full overflow-hidden'])>
     <div class="relative z-10 flex min-h-screen w-full flex-col p-8">
         <div class="m-auto flex w-full flex-col items-center">
@@ -599,11 +613,11 @@ PHP;
                     {!! $component->render() !!}
                 @endif
             @endforeach
-            <a href="/" class="mt-6 text-sm text-slate-600 underline dark:text-slate-400">Back to todos</a>
-        </div>
+__BACK_TO_TODOS__        </div>
     </div>
 </x-ui::page>
-HTML;
+HTML
+        );
     }
 
     protected function loginForm(): string

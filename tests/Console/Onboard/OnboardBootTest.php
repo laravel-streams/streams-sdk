@@ -33,8 +33,9 @@ use Streams\Ui\UiServiceProvider;
  * form's `attempt()` has run over `/livewire/update` and the guard it calls
  * there has accepted the credentials, so the two recipes here submit the form
  * the way a browser does — one request with the seeded password, one with the
- * wrong one — and read the panel behind the login with nothing but the session
- * cookie that response handed back.
+ * wrong one and then one from an address the app has never heard of — and read
+ * the panel behind the login with nothing but the session cookie that response
+ * handed back.
  *
  * The application is built by `OnboardApplier` — the same object `streams:onboard
  * --apply` runs — rather than by calling the emitters by hand, so what boots here
@@ -354,7 +355,8 @@ class OnboardBootTest extends SdkTestCase
         // proves the panel is reachable: an update that calls nothing, or a
         // session the test seeds itself, would prove nothing at all. One recipe
         // submits the credentials the emit wrote to `.env.state`, the other gets
-        // the password wrong, so both answers of the credentials check are shown.
+        // the password wrong and then an address nobody has, so every way the
+        // credentials check answers is shown from the page a person looks at.
         [$name, $id, $snapshot, $raw] = $this->snapshotFrom($html);
 
         // Livewire v3's endpoint contract: the snapshot goes back verbatim (its
@@ -465,6 +467,48 @@ class OnboardBootTest extends SdkTestCase
                 '"[^{}]*"password":"'.preg_quote($password, '/').'"[^{}]*\}/',
                 $state,
                 'the credentials never reached the sign-in form: '.substr($state, 0, 600)
+            );
+
+            // The same answer for an address the state file never heard of. One
+            // recipe's password is wrong, so on its own this case says nothing
+            // about the unknown-email side of the same check, and that is the side
+            // where an enumeration leak would be: the page has to render the same
+            // sentence on the same field. The state this failed attempt came back
+            // with goes straight back to the endpoint, as the browser would.
+            $unknown = $this->withSession(['_token' => $token])
+                ->post('/livewire/update', [
+                    'components' => [[
+                        'snapshot' => $state,
+                        'updates' => [
+                            self::FORM_PATH.'.email' => 'nobody@todos.test',
+                            self::FORM_PATH.'.password' => self::ADMIN_PASSWORD,
+                        ],
+                        'calls' => [[
+                            'class' => '',
+                            'method' => 'handleForm',
+                            'params' => ['login-form', 'attempt'],
+                        ]],
+                    ]],
+                    'path' => $snapshot['memo']['path'] ?? 'admin/login',
+                    'method' => $snapshot['memo']['method'] ?? 'GET',
+                ], [
+                    'X-Livewire' => 'true',
+                    'X-CSRF-TOKEN' => $token,
+                ]);
+
+            $this->assertSame(200, $unknown->getStatusCode(), $this->failureOutput($unknown));
+
+            $unknownField = $this->sectionBetween(
+                (string) $unknown->json('components.0.effects.html'),
+                'id="'.self::FORM_PATH.'.email"',
+                'id="'.self::FORM_PATH.'.password"',
+            );
+
+            $this->assertMatchesRegularExpression(
+                '/data-validation-error[^>]*>\s*Those credentials do not match\./',
+                $unknownField,
+                'an address the state file does not know was not answered with the same '
+                .'error on the email field: '.json_encode(['email_field' => $unknownField], JSON_UNESCAPED_SLASHES)
             );
 
             // Nothing was signed in: the gate still turns this browser around,

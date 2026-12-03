@@ -449,6 +449,24 @@ class OnboardBootTest extends SdkTestCase
                 .json_encode(['email_field' => $field], JSON_UNESCAPED_SLASHES)
             );
 
+            // And that error has to be the answer to the credentials this payload
+            // sent, not to a form that was never filled in. The endpoint returns
+            // the component's new state, and the two values have to be inside the
+            // object the page addresses as `login-form` — Livewire pairs each value
+            // with its own metadata, hence the optional bracket, and the negated
+            // classes keep the match inside that object. An update written to
+            // `data.email` lands next to the form instead of in it, and is turned
+            // away here as well as by the redirect above.
+            $state = $update->json('components.0.snapshot');
+            $state = is_string($state) ? $state : (string) json_encode($state);
+
+            $this->assertMatchesRegularExpression(
+                '/"login-form":\[?\{[^{}]*"email":"'.preg_quote(self::ADMIN_EMAIL, '/').
+                '"[^{}]*"password":"'.preg_quote($password, '/').'"[^{}]*\}/',
+                $state,
+                'the credentials never reached the sign-in form: '.substr($state, 0, 600)
+            );
+
             // Nothing was signed in: the gate still turns this browser around,
             // and that turnaround is the gate's own answer, not a session this
             // test seeded. The flag `attempt()` writes on success is absent from

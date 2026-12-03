@@ -51,7 +51,7 @@ class SurfaceEmitterTest extends SdkTestCase
     {
         parent::setUp();
 
-        $this->root = sys_get_temp_dir().'/streams-sdk-surface-'.uniqid();
+        $this->root = $this->testTemp().'/streams-sdk-surface-'.uniqid();
         mkdir($this->root, 0777, true);
     }
 

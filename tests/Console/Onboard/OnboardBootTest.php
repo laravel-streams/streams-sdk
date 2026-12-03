@@ -31,11 +31,11 @@ use Streams\Ui\UiServiceProvider;
  * None of those are visible from a string assertion; all of them are visible
  * from one request. Nor is a sign-in: the panel page only renders once the
  * form's `attempt()` has run over `/livewire/update` and the guard it calls
- * there has accepted the credentials, so the two recipes here submit the form
- * the way a browser does — one request with the seeded password, one with the
- * wrong one and then one from an address the app has never heard of — and read
- * the panel behind the login with nothing but the session cookie that response
- * handed back.
+ * there has accepted the credentials, so the two recipes here each submit the
+ * form the way a browser does three times — the credentials `.env.state` answers
+ * with, then the wrong password, then the right password from an address the app
+ * has never heard of — and read the panel behind the login with nothing but the
+ * session cookie the accepted sign-in handed back.
  *
  * The application is built by `OnboardApplier` — the same object `streams:onboard
  * --apply` runs — rather than by calling the emitters by hand, so what boots here
@@ -54,6 +54,12 @@ class OnboardBootTest extends SdkTestCase
     private const ADMIN_EMAIL = 'admin@todos.test';
 
     private const ADMIN_PASSWORD = 'Password123123';
+
+    /**
+     * A password that is not the one in `.env.state`, for the half of the
+     * credentials check that turns a person away.
+     */
+    private const WRONG_PASSWORD = 'NotThePassword123';
 
     /**
      * The state path the emitted login form's inputs are rendered under.
@@ -257,7 +263,7 @@ class OnboardBootTest extends SdkTestCase
     }
 
     #[DataProvider('recipes')]
-    public function test_the_applied_app_boots_and_serves_the_panel_over_http(OnboardRecipe $recipe, string $password): void
+    public function test_the_applied_app_boots_and_serves_the_panel_over_http(OnboardRecipe $recipe): void
     {
         $this->recipe = $recipe;
 
@@ -393,184 +399,48 @@ class OnboardBootTest extends SdkTestCase
         // of exactly one.
         $this->withTableEntry('todos', ['title' => 'Ship the boot test']);
 
-        // 4. The sign-in, over the endpoint the browser posts to. `attempt()` is
-        // the only place the admin session is written, so this request is what
-        // proves the panel is reachable: an update that calls nothing, or a
-        // session the test seeds itself, would prove nothing at all. One recipe
-        // submits the credentials the emit wrote to `.env.state`, the other gets
-        // the password wrong and then an address nobody has, so every way the
-        // credentials check answers is shown from the page a person looks at.
-        [$name, $id, $snapshot, $raw] = $this->snapshotFrom($html);
+        // 4. The accepted sign-in, over the endpoint the browser posts to.
+        // `attempt()` is the only place the admin session is written, so this
+        // request is what proves the panel is reachable: an update that calls
+        // nothing, or a session the test seeds itself, would prove nothing at
+        // all. Both recipes submit all three outcomes — the credentials the emit
+        // wrote to `.env.state`, then the wrong password, then an address nobody
+        // has — so every way the credentials check answers is shown from the page
+        // a person looks at, and the panel behind the login is opened only by the
+        // session the accepted sign-in handed back.
+        $signedIn = $this->submitLogin(self::ADMIN_PASSWORD);
 
-        // Livewire v3's endpoint contract: the snapshot goes back verbatim (its
-        // checksum is an HMAC over that exact text) next to the pending updates
-        // and calls. Anything else is answered with a 404, not a 422.
-        //
-        // The two inputs are written to the state paths the page renders them
-        // under — the form's own prefix, `data.login-form`, then the field — and
-        // the call is the handler the emitted form's `wire:submit.prevent` binds.
-        $payload = [
-            'components' => [[
-                'snapshot' => $raw,
-                'updates' => [
-                    self::FORM_PATH.'.email' => self::ADMIN_EMAIL,
-                    self::FORM_PATH.'.password' => $password,
-                ],
-                'calls' => [[
-                    'class' => '',
-                    'method' => 'handleForm',
-                    'params' => ['login-form', 'attempt'],
-                ]],
-            ]],
-            'path' => $snapshot['memo']['path'] ?? 'admin/login',
-            'method' => $snapshot['memo']['method'] ?? 'GET',
-        ];
-
-        $update = $this->withSession(['_token' => $token = 'onboard-boot-token'])
-            ->post('/livewire/update', $payload, [
-                'X-Livewire' => 'true',
-                'X-CSRF-TOKEN' => $token,
-            ]);
-
+        // Accepted credentials hand the browser to the panel. A Livewire request
+        // cannot answer with a 302, so `$livewire->redirect('/admin')` in
+        // `attempt()` comes back as the redirect effect the script follows.
         $this->assertSame(
-            200,
-            $update->getStatusCode(),
-            $this->failureOutput($update)."\nsnapshot: ".json_encode([$name, $id, $snapshot['memo'] ?? null])
+            '/admin',
+            $signedIn->json('components.0.effects.redirect'),
+            'the sign-in did not redirect to the panel: '.$this->failureOutput($signedIn)
         );
 
-        $signedIn = $password === self::ADMIN_PASSWORD;
+        // and the flag the panel's gate reads came out of the credentials check.
+        // It has to be in the record the driver wrote under the application root,
+        // not only in the store instance that served the sign-in: in one test
+        // process every request is handed that same instance, so only the bytes
+        // on disk belong to the next request.
+        $this->assertTrue(
+            (bool) $this->app['session']->get('env_admin'),
+            'the accepted sign-in wrote no panel flag to the session'
+        );
 
-        if ($signedIn) {
-            // Accepted credentials hand the browser to the panel. A Livewire
-            // request cannot answer with a 302, so `$livewire->redirect('/admin')`
-            // in `attempt()` comes back as the redirect effect the script follows.
-            $this->assertSame(
-                '/admin',
-                $update->json('components.0.effects.redirect'),
-                'the sign-in did not redirect to the panel: '.$this->failureOutput($update)
-            );
+        $persisted = $this->persistedSession();
 
-            // and the flag the panel's gate reads came out of the credentials
-            // check. It has to be in the record the driver wrote under the
-            // application root, not only in the store instance that served the
-            // sign-in: in one test process every request is handed that same
-            // instance, so only the bytes on disk belong to the next request.
-            $this->assertTrue(
-                (bool) $this->app['session']->get('env_admin'),
-                'the accepted sign-in wrote no panel flag to the session'
-            );
-
-            $persisted = $this->persistedSession();
-
-            $this->assertContains(
-                true,
-                array_column($persisted, 'env_admin'),
-                'the accepted sign-in left no panel flag in a session record under the '
-                .'application root: '.json_encode([
-                    'driver' => $this->app['config']->get('session.driver'),
-                    'path' => $this->app['config']->get('session.files'),
-                    'records' => $persisted,
-                ], JSON_UNESCAPED_SLASHES)
-            );
-        } else {
-            // Turned away, and told so on the field the page renders. A Livewire
-            // answer for a form object carries the field's re-rendered markup
-            // rather than an errors map, and the field template only draws
-            // `<p data-validation-error>` when the component holds an error at
-            // that input's own state path. So the proof is the section of HTML
-            // between the two inputs: an error filed under a bare `email`, or
-            // shown as a notification, leaves that section empty, and a substring
-            // search over the whole body cannot tell the two apart.
-            $field = $this->sectionBetween(
-                (string) $update->json('components.0.effects.html'),
-                'id="'.self::FORM_PATH.'.email"',
-                'id="'.self::FORM_PATH.'.password"',
-            );
-
-            $this->assertMatchesRegularExpression(
-                '/data-validation-error[^>]*>\s*Those credentials do not match\./',
-                $field,
-                'the login form did not show the credentials error on the email field: '
-                .json_encode(['email_field' => $field], JSON_UNESCAPED_SLASHES)
-            );
-
-            // And that error has to be the answer to the credentials this payload
-            // sent, not to a form that was never filled in. The endpoint returns
-            // the component's new state, and the two values have to be inside the
-            // object the page addresses as `login-form` — Livewire pairs each value
-            // with its own metadata, hence the optional bracket, and the negated
-            // classes keep the match inside that object. An update written to
-            // `data.email` lands next to the form instead of in it, and is turned
-            // away here as well as by the redirect above.
-            $state = $update->json('components.0.snapshot');
-            $state = is_string($state) ? $state : (string) json_encode($state);
-
-            $this->assertMatchesRegularExpression(
-                '/"login-form":\[?\{[^{}]*"email":"'.preg_quote(self::ADMIN_EMAIL, '/').
-                '"[^{}]*"password":"'.preg_quote($password, '/').'"[^{}]*\}/',
-                $state,
-                'the credentials never reached the sign-in form: '.substr($state, 0, 600)
-            );
-
-            // The same answer for an address the state file never heard of. One
-            // recipe's password is wrong, so on its own this case says nothing
-            // about the unknown-email side of the same check, and that is the side
-            // where an enumeration leak would be: the page has to render the same
-            // sentence on the same field. The state this failed attempt came back
-            // with goes straight back to the endpoint, as the browser would.
-            $unknown = $this->withSession(['_token' => $token])
-                ->post('/livewire/update', [
-                    'components' => [[
-                        'snapshot' => $state,
-                        'updates' => [
-                            self::FORM_PATH.'.email' => 'nobody@todos.test',
-                            self::FORM_PATH.'.password' => self::ADMIN_PASSWORD,
-                        ],
-                        'calls' => [[
-                            'class' => '',
-                            'method' => 'handleForm',
-                            'params' => ['login-form', 'attempt'],
-                        ]],
-                    ]],
-                    'path' => $snapshot['memo']['path'] ?? 'admin/login',
-                    'method' => $snapshot['memo']['method'] ?? 'GET',
-                ], [
-                    'X-Livewire' => 'true',
-                    'X-CSRF-TOKEN' => $token,
-                ]);
-
-            $this->assertSame(200, $unknown->getStatusCode(), $this->failureOutput($unknown));
-
-            $unknownField = $this->sectionBetween(
-                (string) $unknown->json('components.0.effects.html'),
-                'id="'.self::FORM_PATH.'.email"',
-                'id="'.self::FORM_PATH.'.password"',
-            );
-
-            $this->assertMatchesRegularExpression(
-                '/data-validation-error[^>]*>\s*Those credentials do not match\./',
-                $unknownField,
-                'an address the state file does not know was not answered with the same '
-                .'error on the email field: '.json_encode(['email_field' => $unknownField], JSON_UNESCAPED_SLASHES)
-            );
-
-            // Nothing was signed in: the gate still turns this browser around,
-            // and that turnaround is the gate's own answer, not a session this
-            // test seeded. The flag `attempt()` writes on success is absent from
-            // every record the driver saved under the application root, which is
-            // what this browser would carry into its next request.
-            $guest = $this->get('/admin/todos');
-
-            $this->assertSame(302, $guest->getStatusCode(), $this->failureOutput($guest));
-            $this->assertSame('http://localhost/admin/login', $guest->headers->get('Location'));
-
-            $this->assertNotContains(
-                true,
-                array_column($this->persistedSession(), 'env_admin'),
-                'the failed sign-in still handed out the panel flag: '
-                .json_encode($this->persistedSession())
-            );
-        }
+        $this->assertContains(
+            true,
+            array_column($persisted, 'env_admin'),
+            'the accepted sign-in left no panel flag in a session record under the '
+            .'application root: '.json_encode([
+                'driver' => $this->app['config']->get('session.driver'),
+                'path' => $this->app['config']->get('session.files'),
+                'records' => $persisted,
+            ], JSON_UNESCAPED_SLASHES)
+        );
 
         // 5. The add action's form the emit wrote has one field. A recipe rewrites
         // that node with the stream's boolean field and the build stage renders
@@ -583,14 +453,12 @@ class OnboardBootTest extends SdkTestCase
         // shell, the table and the add action all have to resolve through the
         // emitted resource. It used to be a 404 (pages were registered by glob)
         // and then a 500, and `assertNotSame(404, ...)` was green for both. This
-        // is also the proof the sign-in worked: the session `attempt()` wrote is
-        // what the panel's gate reads here, and the guest answer is the 302
-        // asserted above. The case that was turned away leaves no session behind,
-        // so it opens the gate by hand to reach the page at all; the signed-in one
-        // must not, or the test would pass whether or not the login worked.
-        $manage = $signedIn
-            ? $this->get('/admin/todos')
-            : $this->withSession(['env_admin' => true])->get('/admin/todos');
+        // request carries nothing but the cookie the accepted sign-in handed back:
+        // the session `attempt()` wrote is what the panel's gate reads here, and a
+        // flag this test seeded itself would render the page whether or not the
+        // login worked. The guest answer that flag is guarding is the 302 the same
+        // browser got from `/admin` before any sign-in.
+        $manage = $this->get('/admin/todos');
 
         // The body comes first: a 500 with no output is undebuggable in CI.
         $this->assertSame(200, $manage->getStatusCode(), $this->failureOutput($manage));
@@ -614,6 +482,82 @@ class OnboardBootTest extends SdkTestCase
             'aria-checked',
             $this->serveComponentRendererForm($panel),
             'the boolean `completed` field did not render as a ToggleInput'
+        );
+
+        // 8. The two ways the same form turns a person away, submitted by the
+        // same browser that just got in: the right address with a password that
+        // is not the one in `.env.state`, then the right password from an address
+        // the state file never heard of — the enumeration side, where the page
+        // has to answer with the same sentence on the same field. Each one is a
+        // fresh sign-in attempt from its own login page, so the snapshot it posts
+        // is the one the component answered with last time rather than one this
+        // test kept alive across the panel.
+        $wrong = $this->submitLogin(self::WRONG_PASSWORD);
+
+        // Turned away, and told so on the field the page renders. A Livewire
+        // answer for a form object carries the field's re-rendered markup rather
+        // than an errors map, and the field template only draws
+        // `<p data-validation-error>` when the component holds an error at that
+        // input's own state path. So the proof is the section of HTML between the
+        // two inputs: an error filed under a bare `email`, or shown as a
+        // notification, leaves that section empty, and a substring search over the
+        // whole body cannot tell the two apart.
+        $field = $this->sectionBetween(
+            (string) $wrong->json('components.0.effects.html'),
+            'id="'.self::FORM_PATH.'.email"',
+            'id="'.self::FORM_PATH.'.password"',
+        );
+
+        $this->assertMatchesRegularExpression(
+            '/data-validation-error[^>]*>\s*Those credentials do not match\./',
+            $field,
+            'the login form did not show the credentials error on the email field: '
+            .json_encode(['email_field' => $field], JSON_UNESCAPED_SLASHES)
+        );
+
+        // And that error has to be the answer to the credentials this payload
+        // sent, not to a form that was never filled in. The endpoint returns the
+        // component's new state, and the two values have to be inside the object
+        // the page addresses as `login-form` — Livewire pairs each value with its
+        // own metadata, hence the optional bracket, and the negated classes keep
+        // the match inside that object. An update written to `data.email` lands
+        // next to the form instead of in it, and is turned away here as well as by
+        // the missing redirect below.
+        $state = $wrong->json('components.0.snapshot');
+        $state = is_string($state) ? $state : (string) json_encode($state);
+
+        $this->assertMatchesRegularExpression(
+            '/"login-form":\[?\{[^{}]*"email":"'.preg_quote(self::ADMIN_EMAIL, '/').
+            '"[^{}]*"password":"'.preg_quote(self::WRONG_PASSWORD, '/').'"[^{}]*\}/',
+            $state,
+            'the credentials never reached the sign-in form: '.substr($state, 0, 600)
+        );
+
+        // Nothing was handed to the browser: a turned-away sign-in redirects
+        // nowhere, and the panel flag stays exactly where the accepted one put it.
+        $this->assertNull(
+            $wrong->json('components.0.effects.redirect'),
+            'the wrong password was answered with a redirect: '.$this->failureOutput($wrong)
+        );
+
+        $unknown = $this->submitLogin(self::ADMIN_PASSWORD, 'nobody@todos.test');
+
+        $unknownField = $this->sectionBetween(
+            (string) $unknown->json('components.0.effects.html'),
+            'id="'.self::FORM_PATH.'.email"',
+            'id="'.self::FORM_PATH.'.password"',
+        );
+
+        $this->assertMatchesRegularExpression(
+            '/data-validation-error[^>]*>\s*Those credentials do not match\./',
+            $unknownField,
+            'an address the state file does not know was not answered with the same '
+            .'error on the email field: '.json_encode(['email_field' => $unknownField], JSON_UNESCAPED_SLASHES)
+        );
+
+        $this->assertNull(
+            $unknown->json('components.0.effects.redirect'),
+            'an unknown address was answered with a redirect: '.$this->failureOutput($unknown)
         );
     }
 
@@ -766,12 +710,64 @@ class OnboardBootTest extends SdkTestCase
     }
 
     /**
-     * The two recipes an onboard run answers with today — what each one applies is
-     * in the name — each with the password that case's browser types into the
-     * login form. One of them is the hash in `.env.state` answers, the other is
-     * not, so the suite sees both halves of the credentials check.
+     * One sign-in, from a freshly rendered login page to the endpoint the page's
+     * own script posts to.
      *
-     * @return array<string, array{0: OnboardRecipe, 1: string}>
+     * Each attempt starts from its own `GET /admin/login` rather than a snapshot
+     * held over from the last one: Livewire's checksum is an HMAC over that exact
+     * text, and the component answered with new state each time, so a stale
+     * snapshot is turned away with a 404 instead of reaching the credentials
+     * check. The update carries the two inputs at the state paths the page renders
+     * them under — the form's own prefix, `data.login-form`, then the field — and
+     * calls the handler the emitted form's `wire:submit.prevent` binds, so
+     * whatever comes back is the answer `attempt()` gave and nothing else.
+     */
+    protected function submitLogin(string $password, string $email = self::ADMIN_EMAIL): TestResponse
+    {
+        $page = $this->get('/admin/login');
+
+        $this->assertSame(200, $page->getStatusCode(), $this->failureOutput($page));
+
+        [$name, $id, $snapshot, $raw] = $this->snapshotFrom((string) $page->getContent());
+
+        $update = $this->withSession(['_token' => $token = 'onboard-boot-login'])
+            ->post('/livewire/update', [
+                'components' => [[
+                    'snapshot' => $raw,
+                    'updates' => [
+                        self::FORM_PATH.'.email' => $email,
+                        self::FORM_PATH.'.password' => $password,
+                    ],
+                    'calls' => [[
+                        'class' => '',
+                        'method' => 'handleForm',
+                        'params' => ['login-form', 'attempt'],
+                    ]],
+                ]],
+                'path' => $snapshot['memo']['path'] ?? 'admin/login',
+                'method' => $snapshot['memo']['method'] ?? 'GET',
+            ], [
+                'X-Livewire' => 'true',
+                'X-CSRF-TOKEN' => $token,
+            ]);
+
+        $this->assertSame(
+            200,
+            $update->getStatusCode(),
+            $this->failureOutput($update)."\nsnapshot: ".json_encode([$name, $id, $snapshot['memo'] ?? null])
+        );
+
+        return $update;
+    }
+
+    /**
+     * The two recipes an onboard run answers with today — what each one applies
+     * is in the name — each on its own. Both halves of the credentials check run
+     * inside each case, so the dataset carries only the recipe: the same browser
+     * signs in with the password the hash in `.env.state` answers with and then
+     * with one it does not.
+     *
+     * @return array<string, array{0: OnboardRecipe}>
      */
     public static function recipes(): array
     {
@@ -783,7 +779,6 @@ class OnboardBootTest extends SdkTestCase
                     'api' => false,
                     'sample_domain' => 'Todos',
                 ]),
-                self::ADMIN_PASSWORD,
             ],
             // Multi-tenancy is in here like the rest of it: the recipe answers
             // with a pending generator step for tenant resolvers, and that has to
@@ -797,7 +792,6 @@ class OnboardBootTest extends SdkTestCase
                     'multi_tenancy' => true,
                     'sample_domain' => 'Todos',
                 ]),
-                'NotThePassword123',
             ],
         ];
     }

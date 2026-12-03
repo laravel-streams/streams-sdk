@@ -166,6 +166,44 @@ class SurfaceEmitterTest extends SdkTestCase
     }
 
     /**
+     * The emitted shell has no @error line of its own: a streams/ui input
+     * renders its own error only for the Livewire error-bag key equal to that
+     * input's full state path, which the form prefixes with its own state path
+     * ('data.login-form.email' for this form). Recorded under the bare 'email'
+     * key the failure existed but rendered nothing — a wrong password reloaded
+     * the page with no message. Both calls have to use the path the form
+     * derives, and resetErrorBag has to use the same one or the first failure
+     * outlives a later correct attempt.
+     */
+    public function test_the_emitted_login_form_records_the_failure_under_the_email_state_path(): void
+    {
+        $result = (new SurfaceEmitter)->emit($this->root, false, true, true, 'env-admin', ['todos']);
+
+        $form = $this->root.'/app/Domains/Admin/Panel/Forms/LoginForm.php';
+
+        // file_get_contents() on a missing file warns and returns '', which
+        // would leave the absence checks below vacuously true.
+        $this->assertContains($form, $result['files']);
+        $this->assertFileExists($form);
+
+        $php = (string) file_get_contents($form);
+        $attempt = substr($php, (int) strpos($php, 'public function attempt('));
+
+        // Derived from the form, so a form under another name still lines up.
+        $this->assertStringContainsString("\$fieldPath = \$this->getStatePath().'.email';", $attempt);
+        $this->assertStringContainsString('$livewire->addError($fieldPath, ', $attempt);
+        $this->assertStringContainsString('$livewire->resetErrorBag($fieldPath);', $attempt);
+
+        foreach (["addError('email'", "resetErrorBag('email'", "'data.login-form'"] as $notAllowed) {
+            $this->assertStringNotContainsString($notAllowed, $attempt);
+        }
+
+        // The success path is unchanged.
+        $this->assertStringContainsString("session(['env_admin' => true]);", $attempt);
+        $this->assertStringContainsString("\$livewire->redirect('/admin');", $attempt);
+    }
+
+    /**
      * The non-panel base an onboarded app gets has to match the reference: the
      * streams/ui Page base owns render() and the page shell, and HasComponents
      * owns the component list, so the app class only declares its view and its

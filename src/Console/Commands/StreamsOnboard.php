@@ -4,7 +4,6 @@ namespace Streams\Sdk\Console\Commands;
 
 use Illuminate\Console\Command;
 use Streams\Sdk\Console\Onboard\OnboardApplier;
-use Streams\Sdk\Console\Onboard\OnboardLock;
 use Streams\Sdk\Console\Onboard\OnboardRecipe;
 use Streams\Sdk\Console\Onboard\RecipeValidator;
 
@@ -28,7 +27,7 @@ class StreamsOnboard extends Command
                             {--no-write : Do not write streams.onboard.json}
                             {--apply : Apply implemented generator steps for this recipe}
                             {--force : Overwrite existing scaffold files when applying}
-                            {--dry-run : Report the composer require steps instead of running them (file steps still write)}
+                            {--dry-run : With --apply: report all steps without writing any files or running composer commands}
                             {--recipe= : Preset name, path to a recipe JSON file, or - for stdin}
                             {--check : Apply the recipe to a temp tree and diff lock-tracked files against this app}';
 
@@ -39,6 +38,12 @@ class StreamsOnboard extends Command
 
     public function handle(OnboardApplier $applier): int
     {
+        if ($this->option('dry-run') && ! $this->option('apply')) {
+            $this->components->error('--dry-run must be combined with --apply; alone it would write files.');
+
+            return self::FAILURE;
+        }
+
         $surface = $this->option('surface') === 'js' ? 'js' : 'laravel';
 
         $this->components->info('🧂 SALLT onboard — Streams · Alpine · Laravel · Livewire · Tailwind');
@@ -74,7 +79,9 @@ class StreamsOnboard extends Command
             );
         }
 
-        if (! $this->option('no-write')) {
+        // --dry-run promises no writes at all, so the recipe file is held back
+        // too; the apply report below is the whole output.
+        if (! $this->option('no-write') && ! $this->option('dry-run')) {
             $path = OnboardRecipe::path();
             $recipe->write($path);
             $this->newLine();
@@ -97,7 +104,9 @@ class StreamsOnboard extends Command
 
     /**
      * --dry-run is a read-only apply: same plan, same report, composer steps
-     * printed instead of run, so it takes the same recipe-resolution path.
+     * printed instead of run, so it takes the same recipe-resolution path. It
+     * is only reachable with --apply (see the guard in handle()), so the plan
+     * never depends on which of the two flags was typed.
      */
     protected function shouldApply(): bool
     {

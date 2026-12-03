@@ -177,11 +177,13 @@ class OnboardBootTest extends SdkTestCase
 
         // The sign-in has to outlive the request that performed it: `attempt()`
         // writes the admin flag with `session()` and the panel request that
-        // follows it is a separate request. Testbench's default driver keeps the
-        // session per request, so the emitted application gets the file driver
-        // it would have in a real install, saving inside the scratch root. That
-        // makes the panel request below proof of the sign-in rather than proof of
-        // a session the test seeded itself.
+        // follows is a separate request. Testbench's own driver is `array`, a
+        // store that exists only for the request that made it, so the emitted
+        // application gets the file driver a real install ships, saving inside
+        // the scratch root. Neither driver proves much on its own here, because
+        // one test process hands every request the same store instance: the
+        // assertions below read the record the driver wrote under that root,
+        // which is what a browser's next request actually carries.
         $app['config']->set('session.driver', 'file');
         $app['config']->set('session.files', $this->root.'/storage/framework/sessions');
     }
@@ -404,11 +406,26 @@ class OnboardBootTest extends SdkTestCase
             );
 
             // and the flag the panel's gate reads came out of the credentials
-            // check: it is in the session the file driver of this request saved,
-            // which is the one the panel request below loads again.
+            // check. It has to be in the record the driver wrote under the
+            // application root, not only in the store instance that served the
+            // sign-in: in one test process every request is handed that same
+            // instance, so only the bytes on disk belong to the next request.
             $this->assertTrue(
                 (bool) $this->app['session']->get('env_admin'),
                 'the accepted sign-in wrote no panel flag to the session'
+            );
+
+            $persisted = $this->persistedSession();
+
+            $this->assertContains(
+                true,
+                array_column($persisted, 'env_admin'),
+                'the accepted sign-in left no panel flag in a session record under the '
+                .'application root: '.json_encode([
+                    'driver' => $this->app['config']->get('session.driver'),
+                    'path' => $this->app['config']->get('session.files'),
+                    'records' => $persisted,
+                ], JSON_UNESCAPED_SLASHES)
             );
         } else {
             // Turned away, and told so on the field the page renders. A Livewire
@@ -432,18 +449,21 @@ class OnboardBootTest extends SdkTestCase
                 .json_encode(['email_field' => $field], JSON_UNESCAPED_SLASHES)
             );
 
-            // Nothing was signed in: the gate still turns this browser around.
-            $closed = $this->get('/admin/todos');
+            // Nothing was signed in: the gate still turns this browser around,
+            // and that turnaround is the gate's own answer, not a session this
+            // test seeded. The flag `attempt()` writes on success is absent from
+            // every record the driver saved under the application root, which is
+            // what this browser would carry into its next request.
+            $guest = $this->get('/admin/todos');
 
-            $this->assertSame(302, $closed->getStatusCode(), $this->failureOutput($closed));
-            $this->assertSame('http://localhost/admin/login', $closed->headers->get('Location'));
+            $this->assertSame(302, $guest->getStatusCode(), $this->failureOutput($guest));
+            $this->assertSame('http://localhost/admin/login', $guest->headers->get('Location'));
 
-            // and that turnaround is the gate's own answer, not a session this test
-            // seeded: the flag `attempt()` writes on success is missing from the
-            // session this second request loaded back out of the file driver.
-            $this->assertNull(
-                $this->app['session']->get('env_admin'),
-                'the failed sign-in still handed out the panel flag'
+            $this->assertNotContains(
+                true,
+                array_column($this->persistedSession(), 'env_admin'),
+                'the failed sign-in still handed out the panel flag: '
+                .json_encode($this->persistedSession())
             );
         }
 
@@ -733,6 +753,33 @@ class OnboardBootTest extends SdkTestCase
         }
 
         return trim(substr($haystack, $start, $end - $start));
+    }
+
+    /**
+     * The session records the file driver has saved under the application root.
+     *
+     * This is what a browser carries into its next request, and so the only
+     * session state that proves a sign-in worked: the container hands every
+     * request in one test process the same store instance, which would keep a
+     * flag whatever the driver and whatever the disk holds. The file store
+     * writes each session with `serialize()` of its own array, so what comes
+     * back is the driver's own record rather than anything parsed here.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    protected function persistedSession(): array
+    {
+        $records = [];
+
+        foreach ((array) glob($this->app['config']->get('session.files').'/*') as $file) {
+            $decoded = is_file($file) ? @unserialize((string) file_get_contents($file)) : false;
+
+            if (is_array($decoded)) {
+                $records[] = $decoded;
+            }
+        }
+
+        return $records;
     }
 
     /**

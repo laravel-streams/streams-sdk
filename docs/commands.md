@@ -429,7 +429,7 @@ php artisan streams:onboard {--surface=laravel} {--defaults} {--kitchen-sink} {-
 
 `streams:onboard` is the create-project front door. It discovers the generation options for an app (front end, panels, multi-tenancy, API, sample domain), writes them to `streams.onboard.json`, and with `--apply` runs the generator steps that exist for that recipe. `--defaults` and `--kitchen-sink` answer the prompts with the minimal and the full recipe; `--recipe` takes a preset name, a JSON file, or `-` for stdin; `--json` prints the recipe instead of the tables; `--check` applies the recipe to a temp tree and diffs the result against this app. Aliased as `sallt:onboard`.
 
-`--dry-run` is a preview of `--apply`, and it needs it. Alone it prints `--dry-run must be combined with --apply; alone it would write files.` and exits `1` before the recipe tables are printed, because on its own the flag used to run the same file steps as a real apply. Paired with `--apply` it prints the same apply report a real run prints and holds the writes back: `streams.onboard.json` is not written and each `composer require` step is listed as `$ composer require ...` instead of running, which is how an agent reads the plan before spending install time. The one file the pair still writes is `streams.lock`, because the apply pass records its `onboard` section whatever the mode.
+`--dry-run` is a preview of `--apply`, and it needs it. Alone it prints `--dry-run must be combined with --apply; alone it would write files.` and exits `1` before the recipe tables are printed, because on its own the flag used to run the same file steps as a real apply. Paired with `--apply` it prints the same apply report a real run prints and holds every write back: `streams.onboard.json` is not written, each `composer require` step is listed as `$ composer require ...` instead of running, the domain, manage-UI and surface generators list their files as `+ path` under a `dry-run` status instead of emitting them, and no `streams.lock` is recorded. That is how an agent reads the plan before spending install time.
 
 ```bash
 # Preview the minimal recipe: the report of an apply, nothing written.
@@ -439,7 +439,7 @@ php artisan streams:onboard --apply --dry-run --defaults
 php artisan streams:onboard --dry-run --defaults
 ```
 
-Because the composer steps in a preview are reported rather than run, that run closes with `Re-run without --dry-run to install them`. One limit is worth knowing before you preview a recipe that emits files: the domain, panel, and surface generators are still the ones the apply pass runs, so a recipe with panels, an API, or a sample domain (`--kitchen-sink`, for example) writes the files its report lists. The preview is exact about what an apply does; making those generators report-only too is open work in `Console/Onboard/OnboardApplier`.
+Because the composer steps in a preview are reported rather than run, that run closes with `Re-run without --dry-run to install them`. The preview holds those writes back whatever the recipe asks for: even `--kitchen-sink`, which emits a domain, a panel, and an API, leaves the application byte for byte as it found it. One step reads as well as writes — manage-UI edits the app tree the scaffold step emits — so in a preview of a fresh app it reports `streams.json` and a note in place of the panel pages it cannot plan without that tree. `--check` is the file-by-file preview of a whole recipe, because it applies the recipe to a temp tree and diffs it.
 
 ### streams:livewire
 

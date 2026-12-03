@@ -5,14 +5,17 @@ namespace Streams\Sdk\Tests\Console\Commands;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Process;
+use PHPUnit\Framework\Attributes\DataProvider;
+use Streams\Sdk\Console\Onboard\OnboardRecipe;
 use Streams\Sdk\Tests\SdkTestCase;
 
 /**
- * `streams:onboard --dry-run` used to imply the apply path on its own and only
- * silence the composer steps, so a caller that trusted the flag name still got
- * files written into the app (streams.onboard.json first of all). The flag is
- * now accepted only next to --apply, and that pair reports the plan without
- * writing or installing anything.
+ * `--dry-run` on its own used to run the apply pass with the composer steps
+ * silenced, so a caller that trusted the flag name still got files in the app:
+ * `streams.onboard.json` first, and every file the domain, manage-UI and
+ * surface generators emit. The flag is now refused without `--apply`, and the
+ * pair reports the plan without writing anything at all — not an emitted file,
+ * not the recipe file, not `streams.lock`.
  */
 class StreamsOnboardDryRunTest extends SdkTestCase
 {
@@ -64,58 +67,173 @@ class StreamsOnboardDryRunTest extends SdkTestCase
         Process::assertNothingRan();
     }
 
-    public function test_dry_run_with_apply_reports_the_same_plan_as_apply_and_writes_nothing(): void
-    {
+    #[DataProvider('recipes')]
+    public function test_dry_run_with_apply_reports_the_plan_and_writes_no_file(
+        array $options,
+        OnboardRecipe $recipe,
+        array $dryRunSteps,
+        array $plannedFiles,
+        array $notes,
+    ): void {
         Process::fake();
 
         $before = $this->snapshot();
 
-        $dryRunCode = Artisan::call('streams:onboard', [
-            '--dry-run' => true,
+        $code = Artisan::call('streams:onboard', $options + [
             '--apply' => true,
-            '--defaults' => true,
+            '--dry-run' => true,
         ]);
-        $dryRunOutput = Artisan::output();
+        $dryRun = Artisan::output();
 
-        $this->assertSame(0, $dryRunCode, $dryRunOutput);
-        $this->assertStringContainsString('Applying recipe', $dryRunOutput);
-        $this->assertStringNotContainsString('--dry-run must be combined with --apply', $dryRunOutput);
-        $this->assertStringNotContainsString('Wrote ', $dryRunOutput);
+        $this->assertSame(0, $code, $dryRun);
+        $this->assertStringContainsString('Applying recipe', $dryRun);
+        $this->assertStringNotContainsString('--dry-run must be combined with --apply', $dryRun);
+        $this->assertStringNotContainsString('Wrote ', $dryRun);
         Process::assertNothingRan();
 
-        // Nothing of the app is written. The one file the preview leaves behind
-        // is the empty streams.lock the applier's own bookkeeping writes for
-        // every pass (OnboardApplier::apply records the "onboard" section
-        // whatever the mode), so it is dropped before the comparison. No recipe
-        // file and no emitted app file.
-        $after = $this->snapshot();
-        unset($after['streams.lock']);
+        // Every generator the recipe asks for reports itself as a dry run: the
+        // report loop prints a step's `+ path` lines only for 'applied' and
+        // 'dry-run', so that status is what makes the plan printable at all.
+        $steps = $this->steps($dryRun);
 
-        $this->assertSame($before, $after, '--dry-run --apply wrote files into the app');
+        foreach ($dryRunSteps as $id) {
+            $this->assertArrayHasKey($id, $steps, "step [{$id}] is missing from the report\n".$dryRun);
+            $this->assertSame('dry-run', $steps[$id]['status'], "step [{$id}] does not report a dry run");
+        }
+
+        $this->assertNotContains(
+            'applied',
+            array_column($steps, 'status'),
+            "a step wrote during --dry-run\n".$dryRun
+        );
+
+        // The plan it prints covers the files that recipe emits, and says so
+        // when a step cannot list them all: manage-UI edits the app tree the
+        // scaffold step writes, and that tree does not exist while nothing is
+        // written, so its note names the tree instead of going quiet.
+        $plan = $this->plan($dryRun);
+
+        foreach ($plannedFiles as $file) {
+            $this->assertContains($file, $plan, "the dry-run plan does not list [{$file}]");
+        }
+
+        foreach ($notes as $id => $fragment) {
+            $this->assertArrayHasKey($id, $steps, "step [{$id}] is missing from the report\n".$dryRun);
+            $this->assertStringContainsString($fragment, $steps[$id]['note']);
+        }
+
+        // Nothing was written. Not an emitted file, not the recipe file the
+        // apply pass saves before it starts, and not `streams.lock` either —
+        // the apply pass recorded its `onboard` section in every mode.
+        $this->assertSame($before, $this->snapshot(), "--dry-run --apply wrote files for the {$recipe->surface} recipe");
         $this->assertFileDoesNotExist($this->root.'/streams.onboard.json');
+        $this->assertFileDoesNotExist($this->root.'/streams.lock');
 
-        // Same report as the real apply, byte for byte from the apply header on:
-        // a preview that differs from the plan it previews is not a preview.
-        $applyCode = Artisan::call('streams:onboard', [
-            '--apply' => true,
-            '--defaults' => true,
-            '--no-write' => true,
-        ]);
-        $applyOutput = Artisan::output();
-
-        $this->assertSame(0, $applyCode, $applyOutput);
-        $this->assertNotSame('', $this->report($dryRunOutput));
-        $this->assertSame($this->report($applyOutput), $this->report($dryRunOutput));
+        // The same recipe without the preview does write, so the identical
+        // snapshot above is the flag holding those writes back.
+        $this->assertNotSame($before, $this->apply($options), "the {$recipe->surface} recipe writes no file either way");
     }
 
     /**
-     * Everything the apply pass prints, from its header on.
+     * The apply report's step table as `id => {status, note}`.
+     *
+     * @return array<string, array{status: string, note: string}>
      */
-    protected function report(string $output): string
+    protected function steps(string $output): array
     {
-        $position = strpos($output, 'Applying recipe');
+        $apply = substr($output, (int) strpos($output, 'Applying recipe'));
 
-        return $position === false ? '' : substr($output, $position);
+        $steps = [];
+
+        foreach (preg_split('/\r\n|\r|\n/', $apply) as $line) {
+            if (preg_match('/^\|\s*([A-Za-z0-9_-]+)\s+\|\s*([a-z-]+)\s+\|\s*(.*?)\s*\|$/', $line, $matches) === 1) {
+                $steps[$matches[1]] = ['status' => $matches[2], 'note' => $matches[3]];
+            }
+        }
+
+        return $steps;
+    }
+
+    /**
+     * The `+ path` lines the report prints, in the order it prints them.
+     *
+     * @return list<string>
+     */
+    protected function plan(string $output): array
+    {
+        $plan = [];
+
+        foreach (preg_split('/\r\n|\r|\n/', $output) as $line) {
+            if (preg_match('/^\s+\+\s+(\S+)$/', $line, $matches) === 1) {
+                $plan[] = $matches[1];
+            }
+        }
+
+        return $plan;
+    }
+
+    /**
+     * A real apply of the same recipe, with the composer steps still faked, so
+     * the only files it leaves are the ones the command and its generators
+     * write. Returns the app afterwards.
+     *
+     * @param  array<string, bool>  $options
+     * @return array<string, string>
+     */
+    protected function apply(array $options): array
+    {
+        Artisan::call('streams:onboard', $options + ['--apply' => true]);
+
+        return $this->snapshot();
+    }
+
+    /**
+     * The two recipes the command builds without prompts, with the steps that
+     * must report a dry run, the files a preview of that recipe must list, and
+     * the note a step owes the reader when it cannot list them all.
+     *
+     * @return array<string, array{0: array<string, bool>, 1: OnboardRecipe, 2: list<string>, 3: list<string>, 4: array<string, string>}>
+     */
+    public static function recipes(): array
+    {
+        return [
+            '--defaults' => [
+                ['--defaults' => true],
+                OnboardRecipe::fromArray([
+                    'surface' => 'laravel',
+                    'frontend' => false,
+                    'panels' => 0,
+                    'multi_tenancy' => false,
+                    'api' => false,
+                    'sample_domain' => null,
+                ]),
+                ['surfaces'],
+                [],
+                [],
+            ],
+            '--kitchen-sink' => [
+                ['--kitchen-sink' => true],
+                OnboardRecipe::fromArray([
+                    'surface' => 'laravel',
+                    'frontend' => true,
+                    'panels' => 1,
+                    'multi_tenancy' => true,
+                    'api' => true,
+                    'sample_domain' => 'Todos',
+                ]),
+                ['domain-Todos', 'require-streams-ui', 'manage-ui-Todos', 'require-streams-api', 'surfaces'],
+                [
+                    'app/Domains/Todos/Models/Todo.php',
+                    'app/Domains/Todos/Repositories/Todos.php',
+                    'streams/todos.json',
+                    'streams.json',
+                    'app/Providers/StreamsServiceProvider.php',
+                    'app/Http/Middleware/EnsureEnvAdmin.php',
+                    'app/Domains/Admin/Panel/Pages/Login.php',
+                ],
+                ['manage-ui-Todos' => 'needs the app tree the domain scaffold step writes'],
+            ],
+        ];
     }
 
     /**

@@ -9,7 +9,7 @@ tags: [sdk, quickstart, onboard]
 status: ready
 ---
 
-This page takes you from an empty machine to a running SALLT app: the sample Todos domain, a public page, an admin panel, and the Streams API. Every command was run in order on a fresh Ubuntu machine. Expect about 15 minutes.
+Generate a local SALLT app with the sample Todos domain, then check its public page, API and admin panel. This walkthrough was tested on a fresh Ubuntu machine with PHP 8.5, Composer 2 and Node.js 24.
 
 ## Requirements
 
@@ -35,26 +35,17 @@ Composer creates `.env` and the SQLite database, runs the first migration, and s
 
 When it finishes, onboard prints a `Next:` hint. Skip it: the steps below run the same command with the options this guide needs.
 
-Then move into the new folder. Run every command on this page from there:
+Run the remaining commands from the new app directory:
 
 ```bash
 cd my-app
 ```
 
-## Install the Streams packages
-
-The starter installs Core and the SDK. The admin panel needs Streams UI, and the sample page reads its data through the Streams API:
-
-```bash
-composer update streams/sdk
-composer require streams/ui:1.0.x-dev streams/api:1.0.x-dev
-```
-
-`composer update streams/sdk` brings the SDK to the latest `1.0`. The starter's lock file still pins an older commit, which generates broken panel pages.
-
 ## Generate the app
 
-Apply the kitchen-sink recipe. It turns on every option, including the API that the sample page and the panel provider need. `--apply` writes the Todos domain (model, repository, `streams/todos.json`), the public page, the panel, and an admin login. `--force` lets it rewrite the files the first onboard run already created.
+The starter installs Streams Core and the SDK. When you apply the `--kitchen-sink` recipe, the SDK installs Streams UI and Streams API through Composer and generates the Todos domain, public page, admin panel and login.
+
+> Use `--force` only in the fresh app you just created. It can overwrite existing scaffold files.
 
 `migrate` is a safety net: if your PHP has no `pdo_sqlite`, the first migration during create-project fails without an error, and this run shows it. Otherwise it prints `Nothing to migrate`.
 
@@ -64,18 +55,18 @@ php artisan migrate
 php artisan streams:validate
 ```
 
-`streams:validate` should report `0 invalid`.
+For this recipe, `streams:validate` should report `3 checked, 0 invalid.` This checks the stream definitions. You'll check the running app below.
 
 ## Build the frontend
 
-Every page loads the app's Vite bundle, so build it before you open the app:
+Build the Vite assets before opening the app:
 
 ```bash
 npm install
 npm run build
 ```
 
-Without this step every page returns HTTP 500 with `Vite manifest not found`. During development, `npm run dev` serves the assets instead.
+If you see `Vite manifest not found`, check that the build finished successfully. During development, `npm run dev` serves the assets instead.
 
 ## Run it
 
@@ -83,18 +74,16 @@ Without this step every page returns HTTP 500 with `Vite manifest not found`. Du
 php artisan serve
 ```
 
-Open:
+Use the URL printed by Artisan (usually `http://127.0.0.1:8000`) to check these paths:
 
-- `http://127.0.0.1:8000`: the public Todos page.
-- `http://127.0.0.1:8000/api/streams/todos/entries`: the API, returns JSON.
-- `http://127.0.0.1:8000/admin`: redirects to the admin login.
+- `/` shows a placeholder page titled **Todos**.
+- `/api/streams/todos/entries` returns JSON. An empty example can return `data: null`.
+- `/admin` redirects you to the login page if you're signed out. Sign in to open **Manage Todos** at `/admin/todos`.
 
 Onboard seeds a development login in `.env.state`: email `admin@todos.test`, password `Password123123`. Change it before the app leaves your machine.
 
-## Known issues
+## What to expect in the panel
 
-These are reported in [laravel-streams/streams-sdk#2](https://github.com/laravel-streams/streams-sdk/issues/2) and not fixed yet on `1.0`:
+On **Manage Todos**, choose **Add Todo**. The generated form opens with a text field for the title. This is as far as the example goes: there is no save button, and pressing Enter reloads the page without adding a Todo.
 
-- **The admin login does not sign in.** The login layout stops Livewire from starting, so **Sign in** does nothing, and the login page is not registered with Livewire, so a submit returns 419. Until this is fixed, the quickstart ends at the login page.
-- **The default recipe has no panel.** Without `--kitchen-sink` (API off), onboard never writes `StreamsServiceProvider`, so `/admin` returns 404. Use the kitchen-sink recipe above.
-- **Panel pages are unstyled**, and **Add Todo returns HTTP 500** (`Call to undefined method ...::fields()`). Both are behind the login.
+The panel may appear unstyled even after a successful Vite build. See [the onboarding discussion](https://github.com/laravel-streams/streams-sdk/issues/2) for background.
